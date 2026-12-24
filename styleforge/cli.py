@@ -1,0 +1,263 @@
+"""StyleForge CLI — detect harnesses, manage profiles, apply styles."""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+from .core import Engine, VERSION, mcp_snippet, render_profile, serve_mcp, slugify
+
+
+def _print_json(obj):
+    print(json.dumps(obj, indent=2))
+
+
+def _ask(prompt, default=""):
+    suffix = f" [{default}]" if default else ""
+    try:
+        val = input(f"{prompt}{suffix}: ").strip()
+    except EOFError:
+        val = ""
+    return val or default
+
+
+def cmd_detect(eng, args):
+    rows = [d.to_dict(eng.home) for d in eng.detections()]
+    if args.json:
+        _print_json(rows)
+        return 0
+    print(f"Platform: {eng.plat}   Home: {eng.home}\n")
+    for r in rows:
+        mark = "●" if r["detected"] else "○"
+        print(f"{mark} {r['name']:<24} {r['confidence']:<14} {r['instruction_file']}")
+        if r["binary"]:
+            print(f"    binary: {r['binary']}")
+    n = sum(r["detected"] for r in rows)
+    print(f"\n{n} harness(es) detected. Next: styleforge profiles, then "
+          f"styleforge apply product-builder --dry-run")
+    return 0
+
+
+def cmd_profiles(eng, args):
+    profiles = eng.store.list()
+    if args.json:
+        _print_json(profiles)
+        return 0
+    for p in profiles:
+        print(f"{p['slug']:<20} {p['name']}")
+        print(f"{'':<20} {p['description']}")
+    return 0
+
+
+def cmd_show(eng, args):
+    p = eng.store.get(args.slug)
+    print(json.dumps(p, indent=2) if args.json else render_profile(p))
+    return 0
+
+
+def cmd_create(eng, args):
+    if args.interactive or not args.name:
+        print("Create a StyleForge profile (Enter accepts the default)\n")
+        name = _ask("Profile name", args.name or "My Style")
+        profile = {
+            "name": name,
+            "description": _ask("One-line description"),
+            "character": _ask("Character (who the agent is)",
+                              "A senior product engineer who ships real software."),
+            "tone": _ask("Tone", "Direct and plain."),
+            "verbosity": _ask("Verbosity", "Concise; detail for evidence/blockers."),
+            "autonomy": _ask("Autonomy", "High within the brief; confirm before irreversible/public steps."),
+            "output_format": _ask("Output format", "Outcome, evidence, unverified items."),
+            "stub_policy": _ask("Stub policy",
+                                "Never present a stub/demo/mock as done; label it or gate it."),
+        }
+        for field, label in [("work_rules", "Work rule"),
+                             ("definition_of_done", "Definition-of-done item"),
+                             ("verification", "Verification step"),
+                             ("reporting", "Reporting rule")]:
+            items = []
+            while True:
+                item = _ask(f"{label} {len(items)+1} (blank to finish)")
+                if not item:
+                    break
+                items.append(item)
+            profile[field] = items
+    else:
+        profile = {"name": args.name, "description": args.description or "",
+                   "character": args.character or "", "tone": args.tone or "",
+                   "verbosity": args.verbosity or "",
+                   "autonomy": args.autonomy or "",
+                   "output_format": args.output_format or "",
+                   "stub_policy": args.stub_policy or "",
+                   "work_rules": args.rule or [],
+                   "definition_of_done": args.done or [],
+                   "verification": args.verify or [],
+                   "reporting": args.report or []}
+    saved = eng.store.save(profile)
+    print(f"Saved profile {saved['slug']} to {eng.store.dir / (saved['slug'] + '.json')}")
+    print(f"Apply it: styleforge apply {saved['slug']} --dry-run")
+    return 0
+
+
+def cmd_apply(eng, args):
+    harnesses = args.harness.split(",") if args.harness else None
+    if args.dry_run:
+        profile, plans = eng.plan_apply(args.slug, harnesses)
+        for plan in plans:
+            print(f"\n=== {plan['name']}  {plan['path']}  "
+                  f"({'change' if plan['changed'] else 'unchanged'}) ===")
+            if plan["diff"]:
+                print(plan["diff"])
+        print("\nDry run only — nothing written. Re-run without --dry-run to apply "
+              "(backups are taken first).")
+        return 0
+    if not args.yes and sys.stdin.isatty():
+        profile, plans = eng.plan_apply(args.slug, harnesses)
+        targets = [p for p in plans if p["changed"]]
+        print(f"Apply '{profile['name']}' to {len(targets)} harness file(s)? "
+              "Existing files are backed up; only a managed block is added/replaced.")
+        for p in targets:
+            print(f"  {p['name']}: {p['path']}")
+        if _ask("Proceed? (y/N)").lower() not in ("y", "yes"):
+            print("Aborted, nothing written.")
+            return 1
+    result = eng.apply(args.slug, harnesses)
+    for r in result["results"]:
+        print(f"{r['action']:<10} {r['name']:<24} {r['path']}"
+              + (f"\n           backup: {r['backup']}" if r.get("backup") else ""))
+    print("\nVerify: styleforge status   Undo: styleforge remove --all")
+    return 0
+
+
+def cmd_status(eng, args):
+    rows = eng.status()
+    if args.json:
+        _print_json(rows)
+        return 0
+    for r in rows:
+        if not r["detected"] and not r["applied_profile"]:
+            continue
+        state = r["applied_profile"] or "—"
+        drift = "  ⚠ DRIFT (block edited manually)" if r["drift"] else ""
+        print(f"{r['name']:<24} profile={state:<20} {r['confidence']}{drift}")
+        print(f"{'':<24} {r['path']}")
+    return 0
+
+
+def cmd_remove(eng, args):
+    harnesses = None if args.all else (args.harness.split(",") if args.harness else None)
+    if not args.all and not args.harness:
+        print("Specify --all or --harness id[,id]. See styleforge detect.")
+        return 2
+    for r in eng.remove(harnesses):
+        print(f"{r['action']:<14} {r['harness']:<16} {r['path']}")
+    return 0
+
+
+def cmd_setup(eng, args):
+    print("StyleForge setup — give every agent harness on this machine the "
+          "same character and definition of done.\n")
+    cmd_detect(eng, argparse.Namespace(json=False))
+    print()
+    profiles = eng.store.list()
+    for i, p in enumerate(profiles, 1):
+        print(f"  {i}. {p['name']} — {p['description']}")
+    choice = _ask("\nPick a profile number", "1")
+    try:
+        slug = profiles[int(choice) - 1]["slug"]
+    except Exception:
+        slug = slugify(choice)
+    print(f"\nPreview of applying '{slug}':")
+    cmd_apply(eng, argparse.Namespace(slug=slug, harness=None, dry_run=True, yes=False))
+    if _ask("Apply for real? Backups are taken first (y/N)").lower() in ("y", "yes"):
+        return cmd_apply(eng, argparse.Namespace(slug=slug, harness=None,
+                                                 dry_run=False, yes=True))
+    print("Nothing applied. When ready: styleforge apply " + slug)
+    return 0
+
+
+def cmd_doctor(eng, args):
+    report = eng.doctor()
+    if args.json:
+        _print_json(report)
+    else:
+        print(f"StyleForge {VERSION} on {report['platform']}  config: {report['config_dir']}")
+        for c in report["checks"]:
+            print(f"{'✓' if c['ok'] else '✗'} {c['check']:<20} {c['detail']}")
+    return 0 if report["ok"] else 1
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="styleforge",
+        description="Character/output-style profiles for every AI agent harness "
+                    "on this machine. Detect, pick a profile, apply it everywhere.")
+    ap.add_argument("--version", action="version", version=f"styleforge {VERSION}")
+    sub = ap.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("detect", help="detect installed agent harnesses")
+    p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_detect)
+    p = sub.add_parser("profiles", help="list profiles")
+    p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_profiles)
+    p = sub.add_parser("show", help="show one profile")
+    p.add_argument("slug"); p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_show)
+    p = sub.add_parser("create", help="create a profile (interactive by default)")
+    p.add_argument("name", nargs="?")
+    p.add_argument("--interactive", action="store_true")
+    for flag in ("description", "character", "tone", "verbosity", "autonomy",
+                 "output-format", "stub-policy"):
+        p.add_argument(f"--{flag}")
+    p.add_argument("--rule", action="append"); p.add_argument("--done", action="append")
+    p.add_argument("--verify", action="append"); p.add_argument("--report", action="append")
+    p.set_defaults(fn=cmd_create)
+    p = sub.add_parser("apply", help="apply a profile to detected harnesses")
+    p.add_argument("slug"); p.add_argument("--harness", help="comma-separated ids")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--yes", action="store_true")
+    p.set_defaults(fn=cmd_apply)
+    p = sub.add_parser("status", help="applied profile per harness + drift")
+    p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_status)
+    p = sub.add_parser("remove", help="remove StyleForge managed blocks")
+    p.add_argument("--harness"); p.add_argument("--all", action="store_true")
+    p.set_defaults(fn=cmd_remove)
+    p = sub.add_parser("setup", help="guided first-run setup")
+    p.set_defaults(fn=cmd_setup)
+    p = sub.add_parser("init-project", help="scaffold STATUS.md + AGENTS.md in a repo")
+    p.add_argument("path", nargs="?", default=".")
+    p.add_argument("--force", action="store_true")
+    p.set_defaults(fn=lambda eng, a: (_print_json(eng.init_project(Path(a.path), a.force)), 0)[1])
+    p = sub.add_parser("export", help="export a profile to a JSON file")
+    p.add_argument("slug"); p.add_argument("file")
+    p.set_defaults(fn=lambda eng, a: (Path(a.file).write_text(
+        json.dumps(eng.store.get(a.slug), indent=2) + "\n"), print(f"Exported {a.slug} -> {a.file}"), 0)[2])
+    p = sub.add_parser("import", help="import a profile JSON file")
+    p.add_argument("file")
+    p.set_defaults(fn=lambda eng, a: (print("Imported " + eng.store.save(
+        json.loads(Path(a.file).read_text()))["slug"]), 0)[1])
+    p = sub.add_parser("doctor", help="health check")
+    p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_doctor)
+    p = sub.add_parser("mcp", help="run the built-in MCP server (stdio)")
+    p.set_defaults(fn=lambda eng, a: (serve_mcp(eng), 0)[1])
+    p = sub.add_parser("mcp-config", help="print MCP config snippet for a harness")
+    p.add_argument("harness", nargs="?", default="claude")
+    p.set_defaults(fn=lambda eng, a: (print(mcp_snippet(a.harness)), 0)[1])
+    p = sub.add_parser("gui", help="open the desktop GUI (PyQt6)")
+    p.set_defaults(fn=lambda eng, a: __import__("styleforge.gui", fromlist=["main"]).main())
+
+    args = ap.parse_args(argv)
+    eng = Engine()
+    if not getattr(args, "fn", None):
+        ap.print_help()
+        print("\nNew here? Run: styleforge setup")
+        return 0
+    try:
+        return args.fn(eng, args)
+    except (KeyError, ValueError, FileNotFoundError) as e:
+        print(f"styleforge: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
