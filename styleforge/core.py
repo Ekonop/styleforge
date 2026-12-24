@@ -18,11 +18,13 @@ import os
 import re
 import shutil
 import sys
+import tempfile
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 BEGIN = "<!-- styleforge:begin"
 END = "<!-- styleforge:end -->"
 
@@ -75,6 +77,8 @@ class Adapter:
     mcp_format: str = ""       # json / toml / yaml hint for snippets
     prefix: str = ""           # file prefix when we create the file (frontmatter)
     note: str = ""
+    channel: str = "Markdown"
+    legacy_instruction_file: str = ""
 
     def binary_names(self, plat):
         names = list(self.binaries)
@@ -115,10 +119,12 @@ def adapters(plat=None, home=None):
                 ".cursor/mcp.json", "json",
                 prefix="---\ndescription: StyleForge managed agent style\nalwaysApply: true\n---\n\n"),
         Adapter("copilot", "GitHub Copilot", ["copilot"], [".copilot"],
-                ".copilot/muse-instructions.md", ".github/muse-instructions.md",
-                ".copilot/mcp-config.json", "json"),
+                ".copilot/copilot-instructions.md", ".github/copilot-instructions.md",
+                ".copilot/mcp-config.json", "json",
+                legacy_instruction_file=".copilot/muse-instructions.md"),
         Adapter("pi", "Pi", ["pi"], [".pi"],
-                ".pi/agent/AGENTS.md", "AGENTS.md", ".pi/agent/mcp.json", "json"),
+                ".pi/agent/APPEND_SYSTEM.md", ".pi/APPEND_SYSTEM.md", ".pi/agent/mcp.json", "json",
+                channel="System prompt append", legacy_instruction_file=".pi/agent/AGENTS.md"),
         Adapter("free-pi", "free-pi", ["free-pi-cli"], [".free-pi"],
                 ".free-pi/agent/AGENTS.md", "AGENTS.md",
                 ".free-pi/agent/mcp.json", "json"),
@@ -127,7 +133,8 @@ def adapters(plat=None, home=None):
                 note="Aider loads conventions when listed under `read:` in .aider.conf.yml"),
         Adapter("continue", "Continue", ["continue"], [".continue"],
                 ".continue/rules/styleforge.md", ".continue/rules/styleforge.md",
-                ".continue/config.yaml", "yaml"),
+                ".continue/config.yaml", "yaml",
+                prefix="---\nname: StyleForge\nalwaysApply: true\n---\n\n"),
         Adapter("windsurf", "Windsurf", ["windsurf"],
                 [".codeium/windsurf", ".windsurf"],
                 ".codeium/windsurf/memories/global_rules.md",
@@ -180,6 +187,7 @@ class Detection:
             "binary": self.binary or None,
             "instruction_file": str(_resolve(home, self.adapter.instruction_file)),
             "instruction_exists": self.instruction_exists,
+            "channel": self.adapter.channel,
             "project_file": self.adapter.project_file,
             "mcp_config": (str(_resolve(home, self.adapter.mcp_config))
                            if self.adapter.mcp_config else None),
@@ -416,11 +424,12 @@ class ProfileStore:
                 return p
         raise KeyError(f"no profile named {slug!r} (try: styleforge profiles)")
 
-    def save(self, profile):
+    def save(self, profile, create=False):
         p = validate_profile(profile)
         self.dir.mkdir(parents=True, exist_ok=True)
         f = self.dir / f"{p['slug']}.json"
-        f.write_text(json.dumps(p, indent=2) + "\n", encoding="utf-8")
+        with f.open("x" if create else "w", encoding="utf-8") as stream:
+            stream.write(json.dumps(p, indent=2) + "\n")
         return p
 
 
@@ -452,8 +461,22 @@ def render_profile(p: dict) -> str:
 
 # ------------------------------------------------------------ managed block
 def block_text(profile: dict) -> str:
+    body = render_profile(profile)
+    if profile == PREBUILT[0]:
+        body = """## Product Builder
+
+- Use these personal defaults where the current request and project instructions leave room.
+- Before editing, inspect the real execution path and identify mocks, stubs, and broken dependencies.
+- Deliver one core workflow with real data end to end before adding breadth. Keep user work intact.
+- When a feature cannot work, gate it off or label the limitation in the interface and report.
+- Run the build and existing tests. Exercise the workflow as a user, including a failure case.
+- Update STATUS.md with working, stubbed, and unverified behavior. Record the commands and observed outcomes.
+- When reporting, give the outcome, branch, verification evidence, and remaining gaps. Check CI after pushing.
+
+Before finishing, check the workflow, build, tests, and ledger against the claims you make.
+"""
     return (f"{BEGIN} profile={profile['slug']} version={VERSION} -->\n"
-            + render_profile(profile) + END + "\n")
+            + body + END + "\n")
 
 
 _BLOCK_RE = re.compile(re.escape(BEGIN) + r".*?" + re.escape(END) + r"\n?",
@@ -473,10 +496,15 @@ def block_profile_slug(text: str):
 def apply_block(existing: str, profile: dict, prefix: str = "") -> str:
     """Return new file content with the managed block inserted/replaced."""
     block = block_text(profile)
+    place_first = profile == PREBUILT[0] and not prefix and not existing.startswith("---\n")
     if extract_block(existing):
+        if place_first:
+            return block + remove_block(existing)
         return _BLOCK_RE.sub(lambda _: block, existing, count=1)
     if not existing.strip():
         return prefix + block
+    if place_first:
+        return block + existing
     sep = "" if existing.endswith("\n\n") else ("\n" if existing.endswith("\n") else "\n\n")
     return existing + sep + block
 
@@ -505,8 +533,28 @@ class Engine:
 
     def save_state(self, state):
         self.cfg.mkdir(parents=True, exist_ok=True)
-        self.state_file.write_text(json.dumps(state, indent=2) + "\n",
-                                   encoding="utf-8")
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.cfg,
+                                         prefix="state-", delete=False) as stream:
+            pending = Path(stream.name)
+            try:
+                stream.write(json.dumps(state, indent=2) + "\n")
+                stream.close()
+                pending.replace(self.state_file)
+            finally:
+                pending.unlink(missing_ok=True)
+
+    @contextmanager
+    def _mutation_lock(self):
+        self.cfg.mkdir(parents=True, exist_ok=True)
+        with (self.cfg / "apply.lock").open("a+b") as handle:
+            if os.name == "nt":
+                import msvcrt
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
 
     def detections(self):
         return detect(self.plat, self.home, self.env)
@@ -517,13 +565,13 @@ class Engine:
             unknown = [h for h in harness_ids if h not in dets]
             if unknown:
                 raise KeyError(f"unknown harness: {', '.join(unknown)}")
-            return [dets[h] for h in harness_ids]
+            return [dets[h] for h in dict.fromkeys(harness_ids)]
         return [d for d in dets.values() if d.detected]
 
     def _backup(self, det, path: Path):
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        dest_dir = self.backup_root / stamp
-        dest_dir.mkdir(parents=True, exist_ok=True)
+        self.backup_root.mkdir(parents=True, exist_ok=True)
+        dest_dir = Path(tempfile.mkdtemp(prefix=f"{stamp}-", dir=self.backup_root))
         dest = dest_dir / f"{det.adapter.id}-{path.name}"
         if path.exists():
             shutil.copy2(path, dest)
@@ -534,6 +582,11 @@ class Engine:
         return str(marker)
 
     # apply / status / remove ---------------------------------------------
+    def _legacy_path(self, adapter):
+        if adapter.legacy_instruction_file:
+            return _resolve(self.home, adapter.legacy_instruction_file)
+        return None
+
     def plan_apply(self, profile_slug, harness_ids=None):
         profile = self.store.get(profile_slug)
         plans = []
@@ -541,31 +594,77 @@ class Engine:
             path = _resolve(self.home, det.adapter.instruction_file)
             existing = path.read_text(encoding="utf-8") if path.exists() else ""
             new = apply_block(existing, profile, det.adapter.prefix)
-            plans.append({
-                "harness": det.adapter.id, "name": det.adapter.name,
-                "path": str(path), "exists": path.exists(),
-                "changed": new != existing,
-                "diff": "".join(difflib.unified_diff(
-                    existing.splitlines(True), new.splitlines(True),
-                    fromfile=str(path), tofile=str(path) + " (styleforge)")),
-                "_new": new,
-            })
+            if det.adapter.id == "continue" and existing.strip():
+                if not existing.startswith("---\n"):
+                    new = det.adapter.prefix + new
+                else:
+                    frontmatter = existing.split("\n---", 1)[0]
+                    setting = re.search(r"(?m)^alwaysApply[ \t]*:[ \t]*([^\n]*)", frontmatter)
+                    if setting and setting[1].split("#", 1)[0].strip() != "true":
+                        raise ValueError("Continue rule has an existing alwaysApply setting. Review it before applying.")
+                    if not setting:
+                        if not re.search(r"(?m)^---$", existing[4:]):
+                            raise ValueError("Continue rule has incomplete frontmatter")
+                        new = new[:4] + "alwaysApply: true # StyleForge\n" + new[4:]
+            if det.adapter.id == "windsurf" and len(new) > 6000:
+                raise ValueError("Windsurf rule would exceed StyleForge's 6,000-character safety limit")
+            plans.append(self._instruction_plan(det, path, existing, new))
+            legacy = self._legacy_path(det.adapter)
+            if legacy and legacy.is_file():
+                old = legacy.read_text(encoding="utf-8")
+                if extract_block(old):
+                    plans.append(self._instruction_plan(det, legacy, old, remove_block(old), True))
         return profile, plans
+
+    @staticmethod
+    def _instruction_plan(det, path, existing, new, migration=False):
+        return {
+            "harness": det.adapter.id, "name": det.adapter.name,
+            "path": str(path), "exists": path.exists(), "migration": migration,
+            "changed": new != existing,
+            "diff": "".join(difflib.unified_diff(
+                existing.splitlines(True), new.splitlines(True),
+                fromfile=str(path), tofile=str(path) + " (styleforge)", n=0)),
+            "_before": hashlib.sha256(existing.encode()).hexdigest(),
+            "_new": new,
+        }
 
     def apply(self, profile_slug, harness_ids=None, dry_run=False):
         profile, plans = self.plan_apply(profile_slug, harness_ids)
+        return self.apply_plan(profile, plans, dry_run)
+
+    def apply_plan(self, profile, plans, dry_run=False):
+        if dry_run:
+            results = [{k: v for k, v in plan.items() if not k.startswith("_")}
+                       | {"action": "dry-run"} for plan in plans]
+            return {"profile": profile["slug"], "dry_run": True, "results": results}
+        with self._mutation_lock():
+            results = self._apply_plan_locked(profile, plans)
+        return {"profile": profile["slug"], "dry_run": False, "results": results}
+
+    def _apply_plan_locked(self, profile, plans):
         state = self.load_state()
         results = []
+        dets = {d.adapter.id: d for d in self.detections()}
         for plan in plans:
             entry = {k: v for k, v in plan.items() if not k.startswith("_")}
-            if dry_run or not plan["changed"]:
-                entry["action"] = "dry-run" if dry_run else "unchanged"
+            path = Path(plan["path"])
+            present = path.exists()
+            current = path.read_text(encoding="utf-8") if present else ""
+            if (present != plan["exists"] or
+                    hashlib.sha256(current.encode()).hexdigest() != plan["_before"]):
+                raise ValueError(f"{path} changed after preview. Preview the changes again.")
+            if not plan["changed"]:
+                entry["action"] = "unchanged"
                 results.append(entry)
                 continue
-            path = Path(plan["path"])
-            det = next(d for d in self.detections()
-                       if d.adapter.id == plan["harness"])
+            det = dets[plan["harness"]]
             backup = self._backup(det, path)
+            if plan["migration"]:
+                path.write_text(plan["_new"], encoding="utf-8")
+                entry.update(action="migrated-legacy", backup=backup)
+                results.append(entry)
+                continue
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(plan["_new"], encoding="utf-8")
             block = extract_block(plan["_new"]) or ""
@@ -575,11 +674,10 @@ class Engine:
                 "applied_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "backup": backup,
             }
+            self.save_state(state)
             entry.update(action="applied", backup=backup)
             results.append(entry)
-        if not dry_run:
-            self.save_state(state)
-        return {"profile": profile["slug"], "dry_run": dry_run, "results": results}
+        return results
 
     def status(self):
         state = self.load_state()
@@ -589,6 +687,13 @@ class Engine:
             text = path.read_text(encoding="utf-8") if path.exists() else ""
             block = extract_block(text)
             slug = block_profile_slug(text) if block else None
+            legacy = self._legacy_path(det.adapter)
+            if not block and legacy and legacy.is_file():
+                legacy_text = legacy.read_text(encoding="utf-8")
+                block = extract_block(legacy_text)
+                if block:
+                    slug = block_profile_slug(legacy_text)
+                    path = legacy
             recorded = state["applied"].get(det.adapter.id, {})
             drift = False
             if block and recorded.get("block_sha256"):
@@ -596,6 +701,7 @@ class Engine:
                          != recorded["block_sha256"])
             rows.append({
                 "harness": det.adapter.id, "name": det.adapter.name,
+                "channel": det.adapter.channel if path != legacy else "Legacy Markdown",
                 "detected": det.detected, "confidence": det.confidence,
                 "binary": det.binary or None, "path": str(path),
                 "applied_profile": slug, "drift": drift,
@@ -605,10 +711,23 @@ class Engine:
         return rows
 
     def remove(self, harness_ids=None):
+        with self._mutation_lock():
+            return self._remove_locked(harness_ids)
+
+    def _remove_locked(self, harness_ids):
         state = self.load_state()
         results = []
         for det in self._targets(harness_ids):
             path = _resolve(self.home, det.adapter.instruction_file)
+            legacy = self._legacy_path(det.adapter)
+            if legacy and legacy.is_file():
+                legacy_text = legacy.read_text(encoding="utf-8")
+                if extract_block(legacy_text):
+                    backup = self._backup(det, legacy)
+                    legacy.write_text(remove_block(legacy_text), encoding="utf-8")
+                    state["applied"].pop(det.adapter.id, None)
+                    results.append({"harness": det.adapter.id, "action": "removed-block",
+                                    "path": str(legacy), "backup": backup})
             if not path.exists():
                 results.append({"harness": det.adapter.id, "action": "no-file",
                                 "path": str(path)})
@@ -620,6 +739,10 @@ class Engine:
                 continue
             backup = self._backup(det, path)
             new = remove_block(existing, det.adapter.prefix)
+            if det.adapter.id == "continue":
+                new = new.replace("alwaysApply: true # StyleForge\n", "", 1)
+                if new.startswith(det.adapter.prefix):
+                    new = new[len(det.adapter.prefix):]
             # If only our frontmatter/whitespace remains, remove the file.
             remainder = new.replace(det.adapter.prefix, "").strip() \
                 if det.adapter.prefix else new.strip()
@@ -668,6 +791,9 @@ class Engine:
             {"check": "drift", "ok": not any(r["drift"] for r in rows),
              "detail": ", ".join(r["harness"] for r in rows if r["drift"]) or "no drift"},
         ]
+        if self.plat == "linux":
+            from .linux_install import doctor
+            checks.extend(doctor(self.home, self.env))
         return {"platform": self.plat, "home": str(self.home),
                 "config_dir": str(self.cfg), "checks": checks,
                 "ok": all(c["ok"] for c in checks)}
@@ -771,6 +897,13 @@ def mcp_tools():
         {"name": "status",
          "description": "Which profile is applied to which harness, with drift detection.",
          "inputSchema": s({})},
+        {"name": "check",
+         "description": "Scan added Git lines and optionally validate STATUS.md.",
+         "inputSchema": s({"path": strp, "base": strp,
+                           "staged": {"type": "boolean"}, "status": {"type": "boolean"}})},
+        {"name": "scan",
+         "description": "Report instruction budgets, duplicates, and candidate conflicts.",
+         "inputSchema": s({"harnesses": {"type": "array", "items": strp}, "project": strp})},
     ]
 
 
@@ -797,6 +930,13 @@ def mcp_call(engine: Engine, name: str, args: dict):
                             dry_run=args.get("dry_run", True))
     if name == "status":
         return engine.status()
+    if name == "check":
+        from .gates import check_project
+        return check_project(args.get("path", "."), args.get("staged", False),
+                             args.get("base"), args.get("status", False))
+    if name == "scan":
+        from .scan import scan_instructions
+        return scan_instructions(engine, args.get("harnesses"), args.get("project"))
     raise KeyError(f"unknown tool {name!r}")
 
 

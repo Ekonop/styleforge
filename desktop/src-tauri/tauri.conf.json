@@ -1,0 +1,21 @@
+{
+  "productName": "StyleForge",
+  "version": "0.2.0",
+  "identifier": "io.github.ekonop.styleforge",
+  "build": {
+    "devUrl": "http://127.0.0.1:1420",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      { "title": "StyleForge", "width": 1160, "height": 770, "minWidth": 820, "minHeight": 590 }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; img-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": false,
+    "icon": ["icons/icon.png"]
+  }
+}

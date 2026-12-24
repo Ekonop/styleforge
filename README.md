@@ -1,151 +1,104 @@
 # StyleForge
 
-**Character & output-style profiles for every AI agent harness on your machine.**
+StyleForge applies reusable instruction profiles across local AI agent harnesses
+and checks Git changes for markers of unfinished work. A profile nudges; gates
+catch; neither guarantees.
 
-Coding agents make stubs and demos when "done" is undefined: they pick the
-cheapest done, cover breadth over a working vertical slice, never run the
-product like a user, and forget what's real between sessions. StyleForge fixes
-the instruction layer: detect every agent harness installed locally, pick a
-character/output-style profile, and apply it — as a clearly delimited,
-backed-up, removable managed block — into each harness's global instruction
-file. Same definition of done, everywhere.
+## Linux desktop
 
-Cross-platform: **Linux first**, macOS and Windows supported by the same core
-(per-OS config locations and harness paths; see Status for what's verified).
+The desktop app uses Tauri 2, Rust, React, and TypeScript. It can detect agents,
+manage profiles, show diffs and scan results before applying, and check a local
+Git project. It uses the same Python profile engine and on-disk state as the
+CLI and MCP server. Python 3.9 or newer and Git must be on your PATH at runtime.
 
-![StyleForge harnesses](docs/screenshots/harnesses.png)
+On Ubuntu 24.04 or Debian 12, install the native build packages. Use Node.js 22
+and Rust 1.97 or newer for the checked-in dependency versions.
 
-![StyleForge profiles](docs/screenshots/profiles.png)
-
-## Quickstart (new user, 2 minutes)
-
-```bash
-./install.sh                 # Linux/macOS: installs CLI + GUI launcher to ~/.local/bin
-styleforge setup             # guided: detect harnesses → pick profile → preview → apply
-styleforge status            # verify what is applied where
-styleforge gui               # desktop app (needs PyQt6)
+```sh
+sudo apt update
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev python3 git
+cd desktop
+npm ci
+npm run build
+cargo build --manifest-path src-tauri/Cargo.toml --release --locked
+cd ..
+./install.sh
+~/.local/bin/styleforge-gui
 ```
 
-Windows: `.\install.ps1`, then `styleforge setup` (GUI: `pip install PyQt6`).
+You can also run `desktop/src-tauri/target/release/styleforge-desktop` directly.
+The installer adds a Linux application-menu entry and icon. The legacy PyQt
+interface is still available with `styleforge gui` when PyQt6 is installed.
+The installer launcher uses PyQt as a fallback when the Tauri binary is absent.
+See the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/)
+for other distributions.
 
-No install? The core is Python 3.9+ standard library only:
+## Python CLI and MCP
 
-```bash
-python3 -m styleforge detect
-python3 -m styleforge apply product-builder --dry-run
+The CLI and MCP server require Python 3.9 or newer. Use `./install.sh` on Linux
+or macOS, `.\install.ps1` on Windows, or invoke `python3 -m styleforge` directly.
+
+```sh
+styleforge detect
+styleforge profiles
+styleforge apply product-builder --harness codex --dry-run
+styleforge apply product-builder --harness codex
+styleforge status
+styleforge scan --harness codex --project .
+styleforge remove --harness codex
+styleforge doctor
 ```
 
-## What it does
+StyleForge ships eight profiles. Use `styleforge create`, the desktop Profiles
+page, or the MCP `create_profile` tool to make your own. The default Product
+Builder profile has a short managed instruction block. Custom profiles retain
+their authored fields. Applying a profile keeps unrelated rules and saves a
+backup before editing. Pi uses its documented system-prompt append file.
+The other adapters use Markdown rules. Check harness pickup before relying on
+a profile, especially with config-only or best-effort adapters.
 
-- **Detects harnesses** by binary and/or config directory: Codex, Claude
-  Code, OpenCode, Antigravity/Gemini, Cursor, GitHub Copilot, Pi, free-pi,
-  Aider, Continue, Windsurf, Cline, Roo Code. Detection never reads secrets —
-  only binary presence and known instruction-file paths.
-- **Profiles** describe character, tone, verbosity, autonomy, output format,
-  work rules, definition of done, stub policy, verification gate and
-  reporting. Human-editable JSON in the config dir
-  (`~/.config/styleforge/profiles/` on Linux,
-  `~/Library/Application Support/StyleForge/` on macOS,
-  `%APPDATA%\StyleForge\` on Windows). Export/import to share.
-- **Applies safely**: dry-run diff first, timestamped backup before first
-  modification, only a `<!-- styleforge:begin … -->` managed block is
-  added/replaced, re-applying is a no-op, manual edits to the block are
-  reported as drift, and `styleforge remove --all` cleanly undoes it.
-- **Built-in MCP server** so other agents can create and apply styles.
-- **Project scaffold**: `styleforge init-project` drops a `STATUS.md` truth
-  ledger (real / stubbed / broken) and an `AGENTS.md` with run/test rules.
-
-## Prebuilt profiles
-
-| Profile | For |
-|---|---|
-| **Product Builder** (default) | Anti-stub: real definition of done, verification gate, honest reporting |
-| Reviewer / Auditor | Hunts stubs, fake data, placebo features, unverified claims |
-| UI Polish | Apple discipline, Linear dark minimalism, Raycast interactions |
-| Concise Executor | Short, direct, minimal questions |
-| Mentor / Teacher | Explains and teaches while building |
-| Researcher | Evidence, citations, explicit uncertainty |
-| Release / Ship-It | CI, signing, changelog, store/release gates |
-| Beginner-Friendly | Gentle step-by-step, safe defaults, undo always offered |
-
-Create your own: `styleforge create` (interactive), `styleforge create "My Style" --character "…" --rule "…"`,
-the GUI Profiles page, or via MCP `create_profile`.
-
-## MCP server
-
-```bash
-styleforge mcp            # stdio MCP server
-styleforge mcp-config claude     # copy-paste config snippet per harness
-styleforge mcp-config codex      # also: opencode, continue, cursor, …
+```sh
+styleforge mcp
+styleforge mcp-config codex
 ```
 
-Tools: `detect_harnesses`, `list_profiles`, `get_profile`, `create_profile`,
-`update_profile`, `apply_profile` (dry-run by default — pass
-`"dry_run": false` to write), `status`.
+MCP supports `detect_harnesses`, `list_profiles`, `get_profile`, `create_profile`,
+`update_profile`, `apply_profile`, `status`, `check`, and `scan`. The MCP apply
+tool previews by default. Add configuration snippets manually.
 
-Example (Claude Code / Cursor / Copilot style `mcpServers` JSON):
+## Project checks
 
-```json
-{ "mcpServers": { "styleforge": { "command": "styleforge", "args": ["mcp"] } } }
+```sh
+styleforge init-project
+styleforge check --status
+styleforge check --staged --status --json
+styleforge install-hook
+styleforge ci-snippet
+styleforge reviewer-brief --staged --status
 ```
 
-StyleForge never silently rewrites a harness's MCP config; snippets are
-printed for you to paste.
+The gate checks added lines in tracked, unstaged changes by default. Use
+`--staged` to inspect the index or `--base COMMIT` to compare committed changes
+through HEAD. It reports file and line references for common TODO, stub, and
+fake-data markers. Markdown and reStructuredText files, lockfiles, and Git-marked
+binary files are skipped. Exit status `0` indicates a pass, `1` indicates
+findings, and `2` indicates an error. With `--status`, the gate checks that the
+truth ledger has the expected sections and records a verification command.
 
-## CLI reference
+Use a same-line comment such as `# styleforge: allow intentional error fixture`
+to exempt a line. For recurring cases, add a `.styleforge-allowlist.json` file
+with entries containing a repository-relative `path`, a `rule` (`todo`,
+`stub`, or `fake-data`), and a `reason`. Staged and committed checks read the
+allowlist and ledger from the corresponding Git snapshot.
 
-```
-styleforge detect [--json]            detected harnesses + instruction files
-styleforge profiles [--json]          list profiles
-styleforge show <slug> [--json]       profile detail / rendered block
-styleforge create [name] [flags]      create profile (interactive default)
-styleforge apply <slug> [--harness a,b] [--dry-run] [--yes]
-styleforge status [--json]            applied profile per harness + drift
-styleforge remove --all | --harness a,b
-styleforge setup                      guided first-run setup
-styleforge init-project [path]        STATUS.md + AGENTS.md scaffold
-styleforge export <slug> <file>       share a profile
-styleforge import <file>
-styleforge doctor                     health check
-styleforge mcp | mcp-config <harness>
-styleforge gui                        desktop GUI (PyQt6)
-```
+The installer preserves existing pre-commit hooks. To use the generated CI
+step, install the CLI in the CI runner, check out enough history to resolve the
+base revision, and set `STYLEFORGE_BASE` to that revision.
 
-## GUI
+## Verification
 
-Professional dark desktop app (PyQt6, Inter): harness list with detection
-confidence and applied state, profile gallery + editor with rendered-block
-preview, apply flow with dry-run diff and backup notice, settings with health
-checks, MCP snippet and removal. Same engine as CLI/MCP — no separate state.
-
-Packaging: PyInstaller one-file builds per OS
-(`pyinstaller --onefile --windowed -n StyleForge styleforge/gui.py` with the
-package on the path); Linux is the reference platform.
-
-## Status (honest)
-
-| Area | State |
-|---|---|
-| Core, CLI, MCP | Verified on Linux: unit tests, MCP handshake, real detection/apply/status |
-| GUI | Verified on Linux (PyQt6) with screenshots |
-| macOS / Windows paths | Implemented from documented conventions, unit-tested with platform fixtures, **not yet run on real macOS/Windows** |
-| Harness instruction paths | Verified where the harness was present; config-only detections are labelled as such |
-| Aider / Roo global rules | Best-effort paths (noted in `detect` output); project rules are primary |
-
-## Roadmap
-
-- Signed installers (AppImage / DMG / MSI) via the CI matrix
-- More adapters + per-harness MCP config writing behind an explicit flag
-- Profile gallery sharing (import from URL), per-project profile overrides
-- Drift auto-repair and scheduled re-apply
-
-## Development
-
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-CI (`.github/workflows/ci.yml`) runs the test matrix on Linux, macOS and
-Windows. Core/CLI/MCP are standard-library only; the GUI needs PyQt6.
+See [STATUS.md](STATUS.md) for what has been exercised and what remains open.
+The [benchmark protocol](docs/benchmark.md) describes how to measure profile
+effectiveness. No model benchmark results are available yet.
 
 MIT licensed.

@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 
 from .core import Engine, VERSION, mcp_snippet, render_profile, serve_mcp, slugify
+from .gates import CI_STEP, check_project, install_hook, reviewer_brief
+from .scan import scan_instructions
 
 
 def _print_json(obj):
@@ -116,13 +118,15 @@ def cmd_apply(eng, args):
         profile, plans = eng.plan_apply(args.slug, harnesses)
         targets = [p for p in plans if p["changed"]]
         print(f"Apply '{profile['name']}' to {len(targets)} harness file(s)? "
-              "Existing files are backed up; only a managed block is added/replaced.")
+              "StyleForge backs up existing files before modifying them.")
         for p in targets:
             print(f"  {p['name']}: {p['path']}")
         if _ask("Proceed? (y/N)").lower() not in ("y", "yes"):
             print("Aborted, nothing written.")
             return 1
-    result = eng.apply(args.slug, harnesses)
+        result = eng.apply_plan(profile, plans)
+    else:
+        result = eng.apply(args.slug, harnesses)
     for r in result["results"]:
         print(f"{r['action']:<10} {r['name']:<24} {r['path']}"
               + (f"\n           backup: {r['backup']}" if r.get("backup") else ""))
@@ -188,6 +192,47 @@ def cmd_doctor(eng, args):
     return 0 if report["ok"] else 1
 
 
+def cmd_check(_eng, args):
+    try:
+        report = check_project(args.path, args.staged, args.base, args.status)
+    except (OSError, ValueError) as exc:
+        if args.json:
+            _print_json({"ok": False, "error": str(exc)})
+            return 2
+        raise
+    if args.json:
+        _print_json(report)
+    else:
+        for item in report["findings"]:
+            print(f"{item['path']}:{item['line']} [{item['rule']}] {item['message']}")
+        print(f"{report['changed_paths']} changed path(s), {len(report['findings'])} finding(s)")
+    return 0 if report["ok"] else 1
+
+
+def check_arguments(parser):
+    parser.add_argument("--path", default=".", help="path inside the Git repository")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--staged", action="store_true", help="inspect the Git index")
+    source.add_argument("--base", help="inspect committed changes between this revision and HEAD")
+    parser.add_argument("--status", action="store_true", help="also check STATUS.md")
+
+
+def cmd_scan(eng, args):
+    reports = scan_instructions(eng, args.harness.split(",") if args.harness else None,
+                                args.project)
+    if args.json:
+        _print_json(reports)
+        return 0
+    for row in reports:
+        print(f"{row['name']} ({row['channel']}): {len(row['findings'])} finding(s)")
+        for file in row["files"]:
+            print(f"  {file['path']} ({file['lines']} lines)")
+        for finding in row["findings"]:
+            refs = ", ".join(f"{loc['path']}:{loc['line']}" for loc in finding["locations"])
+            print(f"  [{finding['rule']}] {finding['message']} ({refs})")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(
         prog="styleforge",
@@ -238,6 +283,24 @@ def main(argv=None):
         json.loads(Path(a.file).read_text()))["slug"]), 0)[1])
     p = sub.add_parser("doctor", help="health check")
     p.add_argument("--json", action="store_true"); p.set_defaults(fn=cmd_doctor)
+    p = sub.add_parser("check", help="scan added Git lines for unfinished implementation markers")
+    check_arguments(p)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_check)
+    p = sub.add_parser("scan", help="inspect instruction budgets and candidate conflicts")
+    p.add_argument("--project", help="also scan instruction files in this project")
+    p.add_argument("--harness", help="comma-separated ids")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_scan)
+    p = sub.add_parser("install-hook", help="install a pre-commit gate if that slot is free")
+    p.add_argument("--path", default=".")
+    p.set_defaults(fn=lambda _, a: (_print_json(install_hook(a.path)), 0)[1])
+    p = sub.add_parser("ci-snippet", help="print a GitHub Actions gate step")
+    p.set_defaults(fn=lambda _, a: (print(CI_STEP, end=""), 0)[1])
+    p = sub.add_parser("reviewer-brief", help="print a review brief based on current findings")
+    check_arguments(p)
+    p.set_defaults(fn=lambda _, a: (print(reviewer_brief(
+        check_project(a.path, a.staged, a.base, a.status))), 0)[1])
     p = sub.add_parser("mcp", help="run the built-in MCP server (stdio)")
     p.set_defaults(fn=lambda eng, a: (serve_mcp(eng), 0)[1])
     p = sub.add_parser("mcp-config", help="print MCP config snippet for a harness")
@@ -254,7 +317,7 @@ def main(argv=None):
         return 0
     try:
         return args.fn(eng, args)
-    except (KeyError, ValueError, FileNotFoundError) as e:
+    except (KeyError, ValueError, OSError) as e:
         print(f"styleforge: {e}", file=sys.stderr)
         return 2
 

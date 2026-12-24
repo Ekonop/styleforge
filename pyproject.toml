@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "styleforge"
-version = "0.1.0"
+version = "0.2.0"
 description = "Character/output-style profiles for every AI agent harness on your machine"
 readme = "README.md"
 license = { text = "MIT" }
