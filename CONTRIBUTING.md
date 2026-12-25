@@ -12,8 +12,10 @@ npm run build
 cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --release --locked --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml --release --locked
-cargo build --manifest-path src-tauri/Cargo.toml --release --locked
 ```
+
+`npm run build` packages the Linux release as an AppImage. For frontend-only
+verification, use `npm run build:frontend`.
 
 Update STATUS.md with the flow you exercised, its failure case, and the commands
 and outcomes you observed. Include harness versions for any live pickup claims.

@@ -20,18 +20,21 @@ sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libxdo-dev lib
 cd desktop
 npm ci
 npm run build
-cargo build --manifest-path src-tauri/Cargo.toml --release --locked
 cd ..
 ./install.sh
 ~/.local/bin/styleforge-gui
 ```
 
-You can also run `desktop/src-tauri/target/release/styleforge-desktop` directly.
-The installer adds a Linux application-menu entry and icon. The legacy PyQt
-interface is still available with `styleforge gui` when PyQt6 is installed.
-The installer launcher uses PyQt as a fallback when the Tauri binary is absent.
-See the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/)
-for other distributions.
+`npm run build` produces an AppImage under `desktop/src-tauri/target/release/bundle/appimage/`.
+You can run that file directly. The installer copies it to
+`~/.local/opt/styleforge/StyleForge.AppImage` and adds a Linux application-menu
+entry and icon. If the AppImage runtime cannot mount on your machine, launch it
+with `APPIMAGE_EXTRACT_AND_RUN=1`. The launcher uses PyQt as a fallback when no
+AppImage has been installed and PyQt6 is available.
+
+Build release AppImages on the oldest Linux base you intend to support. See the
+[Tauri AppImage guide](https://v2.tauri.app/distribute/appimage/) and
+[Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/).
 
 ## Python CLI and MCP
 

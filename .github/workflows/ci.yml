@@ -42,4 +42,9 @@ jobs:
       - run: cargo +stable fmt --manifest-path src-tauri/Cargo.toml --check
       - run: cargo +stable clippy --manifest-path src-tauri/Cargo.toml --release --locked --all-targets -- -D warnings
       - run: cargo +stable test --manifest-path src-tauri/Cargo.toml --release --locked
-      - run: cargo +stable build --manifest-path src-tauri/Cargo.toml --release --locked
+      - name: Upload Linux AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: styleforge-linux-appimage
+          path: desktop/src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error

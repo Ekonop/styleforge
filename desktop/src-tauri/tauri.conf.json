@@ -4,6 +4,7 @@
   "identifier": "io.github.ekonop.styleforge",
   "build": {
     "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build:frontend",
     "frontendDist": "../dist"
   },
   "app": {
@@ -15,7 +16,8 @@
     }
   },
   "bundle": {
-    "active": false,
+    "active": true,
+    "targets": ["appimage"],
     "icon": ["icons/icon.png"]
   }
 }
