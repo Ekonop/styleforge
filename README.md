@@ -46,7 +46,12 @@ styleforge detect
 styleforge profiles
 styleforge apply product-builder --harness codex --dry-run
 styleforge apply product-builder --harness codex
+styleforge apply product-builder --harness claude --select
+styleforge default product-builder
+styleforge assign claude concise-executor
+styleforge sync --dry-run
 styleforge status
+styleforge audit
 styleforge scan --harness codex --project .
 styleforge remove --harness codex
 styleforge doctor
@@ -57,8 +62,46 @@ page, or the MCP `create_profile` tool to make your own. The default Product
 Builder profile has a short managed instruction block. Custom profiles retain
 their authored fields. Applying a profile keeps unrelated rules and saves a
 backup before editing. Pi uses its documented system-prompt append file.
-The other adapters use Markdown rules. Check harness pickup before relying on
-a profile, especially with config-only or best-effort adapters.
+Freehand reads global instructions from `$FREEHAND_HOME/AGENTS.md` (default
+`~/.freehand/AGENTS.md`). The remaining adapters use Markdown rules unless noted
+below. Check harness pickup before relying on a profile, especially with
+config-only or best-effort adapters.
+
+- **Claude Code** gets a StyleForge-owned output style at
+  `~/.claude/output-styles/styleforge.md` with `keep-coding-instructions: true`.
+  Selecting it globally in `~/.claude/settings.json` is opt-in: pass `--select`
+  or tick the option in the desktop app. The preview shows the settings diff,
+  and undo restores the previous `outputStyle` value while keeping unrelated
+  settings and comments. A v2 managed block in `~/.claude/CLAUDE.md` is migrated
+  out on apply. Restart Claude Code after installing or changing the style.
+- **OpenCode** gets a StyleForge instruction file at
+  `~/.config/opencode/instructions/styleforge.md`, registered in the
+  `instructions` array of `~/.config/opencode/opencode.jsonc` (or
+  `opencode.json` if that is the config present). Existing entries, formatting,
+  and comments are preserved. Applying migrates out any v2 managed block in
+  `~/.config/opencode/AGENTS.md`; undo removes only the StyleForge entry.
+- **Codex** uses `~/.codex/AGENTS.md` by default. Passing `--select` writes the
+  profile to `developer_instructions` in `~/.codex/config.toml`, keeps any
+  existing developer instructions and comments, and migrates a managed block
+  out of `AGENTS.md`. Undo restores the previous value or removes the key while
+  preserving later edits. Applying again without `--select` returns Codex to
+  Markdown and removes the StyleForge developer-instructions block.
+
+### Global profile policy
+
+`styleforge default <slug>` stores a default profile and
+`styleforge assign <harness> <slug>` stores per-harness overrides in
+`~/.config/styleforge/config.json`. `styleforge sync` previews or applies that
+policy to every detected harness (overrides first, then the default) using the
+same tokens, backups, and stale-preview checks as `apply`. `styleforge audit`
+reports any detected harness whose applied profile differs from its policy.
+
+`styleforge audit` is the machine-wide view across every detected harness:
+applied profile, channel, pickup evidence (`documented` or `provisional`),
+drift, selector state, instruction budget/duplicate/conflict findings, and
+doctor checks. Apply previews also include advisory findings from existing
+instructions, without blocking the change. Harnesses whose integration is
+provisional are flagged in both CLI audit output and the desktop harness list.
 
 ```sh
 styleforge mcp
@@ -66,8 +109,9 @@ styleforge mcp-config codex
 ```
 
 MCP supports `detect_harnesses`, `list_profiles`, `get_profile`, `create_profile`,
-`update_profile`, `apply_profile`, `status`, `check`, and `scan`. The MCP apply
-tool previews by default. Add configuration snippets manually.
+`update_profile`, `apply_profile`, `status`, `check`, `scan`, `audit`,
+`set_policy`, `sync`, `verify`, and `receipt`. The MCP apply and sync tools
+preview by default. Add configuration snippets manually.
 
 ## Project checks
 
@@ -97,6 +141,31 @@ allowlist and ledger from the corresponding Git snapshot.
 The installer preserves existing pre-commit hooks. To use the generated CI
 step, install the CLI in the CI runner, check out enough history to resolve the
 base revision, and set `STYLEFORGE_BASE` to that revision.
+
+### Snapshot-bound verification receipts
+
+Opt in by committing a `.styleforge-checks.json` file at the repository root:
+
+```json
+{"checks": [{"name": "unit tests", "command": ["python3", "-m", "unittest"], "timeout": 600}]}
+```
+
+```sh
+styleforge verify
+styleforge verify --staged
+styleforge receipt
+```
+
+`styleforge verify` runs each configured command once in the repository root and
+saves a local receipt under the Git directory (`styleforge-receipts/latest.json`
+and a timestamped copy). The receipt records each command, duration, exit code,
+and a short failure output tail, plus a digest of the inspected working-tree
+snapshot (HEAD, staged and unstaged diffs, status, and untracked file contents).
+`--staged` binds the receipt to the Git index and refuses when unstaged tracked
+changes are present. `styleforge receipt` shows the latest receipt and reports
+whether edits or a new commit made it stale. Exit status is `0` for a fresh
+passing receipt, `1` for failed, stale, or missing receipts, and `2` for
+configuration or Git errors. Commands are not retried.
 
 ## Verification
 

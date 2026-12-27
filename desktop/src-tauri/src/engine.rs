@@ -31,11 +31,15 @@ pub enum Request {
     Preview {
         profile: String,
         harnesses: Vec<String>,
+        #[serde(default)]
+        select: bool,
     },
     Apply {
         profile: String,
         harnesses: Vec<String>,
         token: String,
+        #[serde(default)]
+        select: bool,
     },
     Check {
         path: String,

@@ -17,12 +17,14 @@ def request(engine, data):
         if not harnesses:
             raise ValueError("Select at least one harness")
         slug = data["profile"]
-        profile, plans = engine.plan_apply(slug, harnesses)
+        select = bool(data.get("select", False))
+        profile, plans = engine.plan_apply(slug, harnesses, select=select)
         token = hashlib.sha256(json.dumps(plans, sort_keys=True).encode()).hexdigest()
         if action == "preview":
             public_plans = [{k: v for k, v in plan.items() if not k.startswith("_")}
                             for plan in plans]
-            return {"token": token, "results": public_plans}
+            return {"token": token, "results": public_plans,
+                    "warnings": scan_instructions(engine, harnesses, None)}
         if data.get("token") != token:
             raise ValueError("The instructions changed after preview. Preview the changes again.")
         return engine.apply_plan(profile, plans)

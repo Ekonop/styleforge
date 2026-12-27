@@ -14,6 +14,15 @@ function Banner({ children, error = false }: { children: ReactNode; error?: bool
 function ChangePreview({ change }: { change: Change }) {
   let operation = "Already applied";
   if (change.migration) operation = "Remove previous managed block";
+  else if (change.kind === "selector") operation = change.changed
+    ? "Select StyleForge output style in Claude Code settings"
+    : "StyleForge output style already selected";
+  else if (change.kind === "opencode-instructions") operation = change.changed
+    ? "Register StyleForge instruction file in OpenCode config"
+    : "StyleForge instruction file already registered";
+  else if (change.kind === "codex-developer-instructions") operation = change.changed
+    ? "Update Codex developer_instructions in config.toml"
+    : "Codex developer_instructions already up to date";
   else if (change.changed) operation = change.exists ? "Update instruction file" : "Create instruction file";
   return <details open={change.changed}>
     <summary>{change.name} · {operation}</summary>
@@ -32,6 +41,7 @@ function ApplyPage({ profiles, harnesses, refresh }: {
 }) {
   const [profile, setProfile] = useState("product-builder");
   const [selected, setSelected] = useState<string[]>([]);
+  const [selectClaude, setSelectClaude] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [scans, setScans] = useState<ScanReport[] | null>(null);
   const [busy, setBusy] = useState(false);
@@ -40,6 +50,7 @@ function ApplyPage({ profiles, harnesses, refresh }: {
   const resultsRef = useRef<HTMLElement>(null);
   const detected = harnesses.filter((harness) => harness.detected);
   const chosenProfile = profiles.find((item) => item.slug === profile);
+  const claudeSelected = selected.includes("claude");
 
   useEffect(() => {
     resultsRef.current?.scrollIntoView({ block: "nearest" });
@@ -59,16 +70,26 @@ function ApplyPage({ profiles, harnesses, refresh }: {
     try {
       if (action === "preview") {
         setPreview(null);
-        setPreview(await api.preview(profile, selected));
+        setPreview(await api.preview(profile, selected, selectClaude));
       } else if (action === "scan") {
         setScans(null);
         setScans(await api.scan(selected));
       } else if (preview) {
-        const result = await api.apply(profile, selected, preview.token);
+        const result = await api.apply(profile, selected, preview.token, selectClaude);
         setPreview(null);
-        const applied = result.results.filter((row) => row.action === "applied");
-        setNotice(applied.length ? `Applied ${chosenProfile?.name ?? profile} to ${applied.map((row) => row.name).join(", ")}. Backups saved.` :
-          "Removed the previous managed block. Backup saved.");
+        const applied = result.results.filter((row) =>
+          row.action === "applied" || row.action === "migrated-legacy" ||
+          row.action === "registered" || row.action === "configured");
+        const selectedStyle = result.results.some((row) => row.action === "selected");
+        if (applied.length) {
+          const names = [...new Set(applied.map((row) => row.name))];
+          setNotice(`Applied ${chosenProfile?.name ?? profile} to ${names.join(", ")}. Backups saved.` +
+            (selectedStyle ? " StyleForge output style selected globally in Claude Code; restart Claude Code to pick it up." : ""));
+        } else if (selectedStyle) {
+          setNotice("Selected the StyleForge output style globally in Claude Code; restart Claude Code to pick it up.");
+        } else {
+          setNotice("Nothing was changed.");
+        }
         await refresh();
       }
     } catch (failure) {
@@ -114,9 +135,17 @@ function ApplyPage({ profiles, harnesses, refresh }: {
             }} />
           <span className="harness-main"><strong>{harness.name}</strong><code title={harness.path}>{harness.path}</code></span>
           <span className="harness-state">{harness.drift ? "Profile changed outside StyleForge" :
-            profiles.find((item) => item.slug === harness.applied_profile)?.name ?? "No profile applied"}<small>{harness.channel}</small></span>
+            profiles.find((item) => item.slug === harness.applied_profile)?.name ?? "No profile applied"}
+            <small>{harness.channel}{harness.pickup === "provisional" ? " · provisional pickup" : ""}{harness.selector
+              ? (harness.selector.selected ? " · selected globally" : " · not selected globally") : ""}</small></span>
         </label>)}
       </div>}
+      {claudeSelected && <label className="inline">
+        <input type="checkbox" checked={selectClaude} disabled={busy} onChange={(event) => {
+          setSelectClaude(event.target.checked);
+          reset();
+        }} /> Also select the StyleForge output style globally in Claude Code (takes effect after restarting Claude Code)
+      </label>}
       <footer className="actions">
         {detected.length > 0 && selected.length === 0 && <p className="action-hint">Select a harness to preview changes.</p>}
         <button disabled={busy || !selected.length} onClick={() => void act("scan")}>Scan instructions</button>
@@ -128,6 +157,14 @@ function ApplyPage({ profiles, harnesses, refresh }: {
     {preview && <section className="panel results" ref={resultsRef} aria-label="Change preview">
       <div className="section-heading"><div><h2>Change preview</h2><p>StyleForge backs up each instruction file before writing.</p></div></div>
       {preview.results.map((item) => <ChangePreview key={item.path} change={item} />)}
+      {preview.warnings && preview.warnings.some((item) => item.findings.length > 0) && <div className="detail">
+        <strong>Advisory findings in existing instructions</strong>
+        {preview.warnings.flatMap((item) => item.findings.map((finding, index) =>
+          <div className="finding" key={`${item.harness}-${index}`}>
+            <strong>{finding.message}</strong>
+            {finding.locations.map(({ path, line }) => <code key={`${path}:${line}`}>{path}{line > 0 ? `:${line}` : ""}</code>)}
+          </div>))}
+      </div>}
       {preview.results.some((item) => item.changed) && <footer className="actions">
         <button className="primary" disabled={busy} onClick={() => void act("apply")}>Apply changes</button>
       </footer>}

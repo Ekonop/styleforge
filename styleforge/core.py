@@ -27,6 +27,11 @@ from pathlib import Path
 VERSION = "0.2.0"
 BEGIN = "<!-- styleforge:begin"
 END = "<!-- styleforge:end -->"
+CLAUDE_STYLE_NAME = "StyleForge"
+CLAUDE_SETTINGS = ".claude/settings.json"
+OPENCODE_INSTRUCTION_ENTRY = "~/.config/opencode/instructions/styleforge.md"
+OPENCODE_CONFIG_CANDIDATES = (".config/opencode/opencode.jsonc",
+                              ".config/opencode/opencode.json")
 
 
 # ---------------------------------------------------------------- platform
@@ -79,6 +84,7 @@ class Adapter:
     note: str = ""
     channel: str = "Markdown"
     legacy_instruction_file: str = ""
+    pickup: str = "provisional"   # "documented" = follows official docs; else provisional
 
     def binary_names(self, plat):
         names = list(self.binaries)
@@ -104,12 +110,24 @@ def adapters(plat=None, home=None):
     opencode_cfg = ".config/opencode"  # opencode uses XDG-style on all OSes
     return [
         Adapter("codex", "OpenAI Codex", ["codex"], [".codex"],
-                ".codex/AGENTS.md", "AGENTS.md", ".codex/config.toml", "toml"),
+                ".codex/AGENTS.md", "AGENTS.md", ".codex/config.toml", "toml",
+                pickup="documented"),
         Adapter("claude", "Claude Code", ["claude"], [".claude"],
-                ".claude/CLAUDE.md", "CLAUDE.md", ".claude.json", "json"),
+                ".claude/output-styles/styleforge.md", "CLAUDE.md",
+                ".claude.json", "json",
+                prefix=("---\nname: StyleForge\ndescription: StyleForge managed agent style\n"
+                        "keep-coding-instructions: true\n---\n\n"),
+                channel="Output style",
+                legacy_instruction_file=".claude/CLAUDE.md",
+                pickup="documented"),
         Adapter("opencode", "OpenCode", ["opencode"], [opencode_cfg],
-                opencode_cfg + "/AGENTS.md", "AGENTS.md",
-                opencode_cfg + "/opencode.jsonc", "json"),
+                opencode_cfg + "/instructions/styleforge.md", "AGENTS.md",
+                opencode_cfg + "/opencode.jsonc", "json",
+                channel="Instructions array",
+                legacy_instruction_file=opencode_cfg + "/AGENTS.md",
+                note="Registered in opencode.jsonc instructions array as "
+                     "~/.config/opencode/instructions/styleforge.md",
+                pickup="documented"),
         Adapter("antigravity", "Antigravity / Gemini", ["agy", "gemini"], [".gemini"],
                 ".gemini/GEMINI.md", "GEMINI.md",
                 ".gemini/antigravity/mcp_config.json", "json",
@@ -121,10 +139,12 @@ def adapters(plat=None, home=None):
         Adapter("copilot", "GitHub Copilot", ["copilot"], [".copilot"],
                 ".copilot/copilot-instructions.md", ".github/copilot-instructions.md",
                 ".copilot/mcp-config.json", "json",
-                legacy_instruction_file=".copilot/muse-instructions.md"),
+                legacy_instruction_file=".copilot/muse-instructions.md",
+                pickup="documented"),
         Adapter("pi", "Pi", ["pi"], [".pi"],
                 ".pi/agent/APPEND_SYSTEM.md", ".pi/APPEND_SYSTEM.md", ".pi/agent/mcp.json", "json",
-                channel="System prompt append", legacy_instruction_file=".pi/agent/AGENTS.md"),
+                channel="System prompt append", legacy_instruction_file=".pi/agent/AGENTS.md",
+                pickup="documented"),
         Adapter("free-pi", "free-pi", ["free-pi-cli"], [".free-pi"],
                 ".free-pi/agent/AGENTS.md", "AGENTS.md",
                 ".free-pi/agent/mcp.json", "json"),
@@ -134,7 +154,8 @@ def adapters(plat=None, home=None):
         Adapter("continue", "Continue", ["continue"], [".continue"],
                 ".continue/rules/styleforge.md", ".continue/rules/styleforge.md",
                 ".continue/config.yaml", "yaml",
-                prefix="---\nname: StyleForge\nalwaysApply: true\n---\n\n"),
+                prefix="---\nname: StyleForge\nalwaysApply: true\n---\n\n",
+                pickup="documented"),
         Adapter("windsurf", "Windsurf", ["windsurf"],
                 [".codeium/windsurf", ".windsurf"],
                 ".codeium/windsurf/memories/global_rules.md",
@@ -151,12 +172,560 @@ def adapters(plat=None, home=None):
                 str(gs / "rooveterinaryinc.roo-cline" / "settings" / "mcp_settings.json"),
                 "json",
                 note="Global rules path is best-effort; project rules are primary"),
+        Adapter("freehand", "Freehand", ["freehand"], [".freehand"],
+                ".freehand/AGENTS.md", "AGENTS.md", "", "",
+                note="Global instructions at $FREEHAND_HOME/AGENTS.md (default ~/.freehand/AGENTS.md)",
+                pickup="documented"),
     ]
 
 
 def _resolve(home: Path, rel: str) -> Path:
     p = Path(rel)
     return p if p.is_absolute() else home / rel
+
+
+# ------------------------------------------------------------ JSONC helpers
+# Small token-preserving helpers so a settings file keeps unrelated keys,
+# formatting, and comments when StyleForge changes one top-level member.
+def _jsonc_skip(text, index):
+    length = len(text)
+    while index < length:
+        char = text[index]
+        if char in " \t\r\n":
+            index += 1
+        elif text.startswith("//", index):
+            end = text.find("\n", index)
+            index = length if end < 0 else end + 1
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                raise ValueError("unterminated comment")
+            index = end + 2
+        else:
+            break
+    return index
+
+
+def _jsonc_string_end(text, index):
+    index += 1
+    while index < len(text):
+        char = text[index]
+        if char == "\\":
+            index += 2
+        elif char == '"':
+            return index + 1
+        else:
+            index += 1
+    raise ValueError("unterminated string")
+
+
+def _jsonc_value_end(text, index):
+    if index >= len(text):
+        raise ValueError("missing value")
+    if text[index] == '"':
+        return _jsonc_string_end(text, index)
+    if text[index] in "{[":
+        depth = 0
+        while index < len(text):
+            char = text[index]
+            if char == '"':
+                index = _jsonc_string_end(text, index)
+                continue
+            if text.startswith("//", index):
+                end = text.find("\n", index)
+                index = len(text) if end < 0 else end + 1
+                continue
+            if text.startswith("/*", index):
+                end = text.find("*/", index + 2)
+                if end < 0:
+                    raise ValueError("unterminated comment")
+                index = end + 2
+                continue
+            if char in "{[":
+                depth += 1
+            elif char in "}]":
+                depth -= 1
+                if depth == 0:
+                    return index + 1
+            index += 1
+        raise ValueError("unterminated value")
+    start = index
+    while index < len(text) and text[index] not in ",}] \t\r\n/":
+        index += 1
+    if index == start:
+        raise ValueError("missing value")
+    return index
+
+
+def _jsonc_members(text):
+    index = _jsonc_skip(text, 0)
+    if index >= len(text) or text[index] != "{":
+        raise ValueError("must contain a JSON object")
+    index += 1
+    members = []
+    while True:
+        index = _jsonc_skip(text, index)
+        if index >= len(text):
+            raise ValueError("unterminated JSON object")
+        if text[index] == "}":
+            return members, index
+        if text[index] == ",":
+            index += 1
+            continue
+        if text[index] != '"':
+            raise ValueError("expected a property name")
+        key_start = index
+        key_end = _jsonc_string_end(text, index)
+        key = json.loads(text[key_start:key_end])
+        index = _jsonc_skip(text, key_end)
+        if index >= len(text) or text[index] != ":":
+            raise ValueError(f"expected ':' after {key!r}")
+        index = _jsonc_skip(text, index + 1)
+        value_start = index
+        value_end = _jsonc_value_end(text, index)
+        members.append({"key": key, "key_start": key_start, "key_end": key_end,
+                        "value_start": value_start, "value_end": value_end})
+        index = _jsonc_skip(text, value_end)
+        if index < len(text) and text[index] == ",":
+            index += 1
+            continue
+        if index < len(text) and text[index] == "}":
+            return members, index
+        raise ValueError("expected ',' or '}'")
+
+
+def _strip_jsonc_comments(text):
+    out = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char == '"':
+            end = _jsonc_string_end(text, index)
+            out.append(text[index:end])
+            index = end
+        elif text.startswith("//", index):
+            end = text.find("\n", index)
+            end = len(text) if end < 0 else end
+            out.append(" " * (end - index))
+            index = end
+        elif text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end < 0:
+                raise ValueError("unterminated comment")
+            out.append("".join("\n" if c == "\n" else " " for c in text[index:end + 2]))
+            index = end + 2
+        else:
+            out.append(char)
+            index += 1
+    return "".join(out)
+
+
+def _validate_jsonc_object(text, label):
+    try:
+        parsed = json.loads(_strip_jsonc_comments(text))
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise ValueError(f"{label} is not valid JSON; leaving it unchanged ({exc})") from exc
+    if not isinstance(parsed, dict):
+        raise ValueError(f"{label} must contain a JSON object")
+    return parsed
+
+
+def jsonc_get(text, key, label="settings file"):
+    if not text.strip():
+        return None
+    _validate_jsonc_object(text, label)
+    members, _ = _jsonc_members(text)
+    for member in members:
+        if member["key"] == key:
+            raw = text[member["value_start"]:member["value_end"]]
+            return json.loads(_strip_jsonc_comments(raw))
+    return None
+
+
+def jsonc_set(text, key, value, label="settings file"):
+    encoded = f"{json.dumps(key)}: {json.dumps(value)}"
+    if not text.strip():
+        return "{\n  " + encoded + "\n}\n"
+    _validate_jsonc_object(text, label)
+    members, close = _jsonc_members(text)
+    for member in members:
+        if member["key"] == key:
+            return (text[:member["value_start"]] + json.dumps(value)
+                    + text[member["value_end"]:])
+    before, after = text[:close], text[close:]
+    line_start = before.rfind("\n") + 1
+    closing_indent = before[line_start:]
+    own_line = closing_indent.strip() == ""
+    inner_indent = (closing_indent if own_line else "") + "  "
+    if not members:
+        base = before.rstrip(" \t\r\n")
+        return base + "\n" + inner_indent + encoded + "\n" + closing_indent + after
+    last = members[-1]
+    following = _jsonc_skip(text, last["value_end"])
+    has_comma = following < close and text[following] == ","
+    prefix_text = (text[:last["value_end"]] + ("" if has_comma else ",")
+                   + text[last["value_end"]:])
+    shift = 0 if has_comma else 1
+    if own_line:
+        insert_at = line_start + shift
+        return prefix_text[:insert_at] + inner_indent + encoded + "\n" + prefix_text[insert_at:]
+    insert_at = close + shift
+    return prefix_text[:insert_at] + " " + encoded + prefix_text[insert_at:]
+
+
+def jsonc_remove(text, key, label="settings file"):
+    if not text.strip():
+        return text
+    _validate_jsonc_object(text, label)
+    members, _ = _jsonc_members(text)
+    index = next((n for n, member in enumerate(members) if member["key"] == key), None)
+    if index is None:
+        return text
+    member = members[index]
+    start, end = member["key_start"], member["value_end"]
+    following = _jsonc_skip(text, end)
+    if following < len(text) and text[following] == ",":
+        end = following + 1
+    elif index > 0:
+        comma = _jsonc_skip(text, members[index - 1]["value_end"])
+        if comma < len(text) and text[comma] == ",":
+            text = text[:comma] + text[comma + 1:]
+            start -= 1
+            end -= 1
+    line_start = text.rfind("\n", 0, start) + 1
+    line_end = text.find("\n", end)
+    line_end = len(text) if line_end < 0 else line_end
+    if text[end:line_end].strip() == "" and text[line_start:start].strip() == "":
+        start = line_start
+        end = min(line_end + 1, len(text))
+    return text[:start] + text[end:]
+
+
+def _jsonc_array_bounds(text, member, label):
+    if member["value_start"] >= len(text) or text[member["value_start"]] != "[":
+        raise ValueError(f"{label}: '{member['key']}' must be a JSON array")
+    close = member["value_end"] - 1
+    if close <= member["value_start"] or text[close] != "]":
+        raise ValueError(f"{label}: '{member['key']}' must be a JSON array")
+    return member["value_start"], close
+
+
+def _jsonc_array_elements(text, open_index, close_index):
+    elements = []
+    index = _jsonc_skip(text, open_index + 1)
+    while index < close_index:
+        if text[index] == ",":
+            index = _jsonc_skip(text, index + 1)
+            continue
+        end = _jsonc_value_end(text, index)
+        elements.append((index, end))
+        index = _jsonc_skip(text, end)
+        if index < close_index and text[index] == ",":
+            index = _jsonc_skip(text, index + 1)
+    return elements
+
+
+def jsonc_list_get(text, key, label="settings file"):
+    if not text.strip():
+        return []
+    _validate_jsonc_object(text, label)
+    members, _ = _jsonc_members(text)
+    member = next((item for item in members if item["key"] == key), None)
+    if member is None:
+        return []
+    open_index, close = _jsonc_array_bounds(text, member, label)
+    values = json.loads(_strip_jsonc_comments(text[open_index:close + 1]))
+    if not isinstance(values, list):
+        raise ValueError(f"{label}: '{key}' must be a JSON array")
+    return values
+
+
+def jsonc_list_add(text, key, value, label="settings file"):
+    if text.strip():
+        _validate_jsonc_object(text, label)
+        members, _ = _jsonc_members(text)
+    else:
+        members = []
+    member = next((item for item in members if item["key"] == key), None)
+    if member is None:
+        return jsonc_set(text, key, [value], label)
+    open_index, close = _jsonc_array_bounds(text, member, label)
+    values = json.loads(_strip_jsonc_comments(text[open_index:close + 1]))
+    if not isinstance(values, list):
+        raise ValueError(f"{label}: '{key}' must be a JSON array")
+    if value in values:
+        return text
+    encoded = json.dumps(value)
+    elements = _jsonc_array_elements(text, open_index, close)
+    before, after = text[:close], text[close:]
+    line_start = before.rfind("\n") + 1
+    closing_indent = before[line_start:]
+    own_line = closing_indent.strip() == ""
+    inner_indent = (closing_indent if own_line else "") + "  "
+    if not elements:
+        base = before.rstrip(" \t\r\n")
+        return base + "\n" + inner_indent + encoded + "\n" + closing_indent + after
+    _, last_end = elements[-1]
+    following = _jsonc_skip(text, last_end)
+    has_comma = following < close and text[following] == ","
+    prefix_text = text[:last_end] + ("" if has_comma else ",") + text[last_end:]
+    shift = 0 if has_comma else 1
+    if own_line:
+        insert_at = line_start + shift
+        return prefix_text[:insert_at] + inner_indent + encoded + "\n" + prefix_text[insert_at:]
+    return prefix_text[:close + shift] + " " + encoded + prefix_text[close + shift:]
+
+
+def jsonc_list_remove(text, key, value, label="settings file"):
+    if not text.strip():
+        return text
+    _validate_jsonc_object(text, label)
+    members, _ = _jsonc_members(text)
+    member = next((item for item in members if item["key"] == key), None)
+    if member is None:
+        return text
+    open_index, close = _jsonc_array_bounds(text, member, label)
+    elements = _jsonc_array_elements(text, open_index, close)
+    matches = [(position, start, end) for position, (start, end) in enumerate(elements)
+               if json.loads(_strip_jsonc_comments(text[start:end])) == value]
+    if not matches:
+        return text
+    for position, start, end in reversed(matches):
+        following = _jsonc_skip(text, end)
+        if following < len(text) and text[following] == ",":
+            end = following + 1
+        elif position > 0:
+            comma = _jsonc_skip(text, elements[position - 1][1])
+            if comma < len(text) and text[comma] == ",":
+                text = text[:comma] + text[comma + 1:]
+                start -= 1
+                end -= 1
+        line_start = text.rfind("\n", 0, start) + 1
+        line_end = text.find("\n", end)
+        line_end = len(text) if line_end < 0 else line_end
+        if text[end:line_end].strip() == "" and text[line_start:start].strip() == "":
+            start = line_start
+            end = min(line_end + 1, len(text))
+        text = text[:start] + text[end:]
+    return text
+
+
+# -------------------------------------------------------------- TOML helpers
+# Small token-preserving helpers for a single top-level string key in
+# config.toml (Codex developer_instructions): keep other keys, comments,
+# and tables intact.
+try:
+    import tomllib as _tomllib
+except ImportError:  # Python 3.9/3.10: the scanner below still works
+    _tomllib = None
+
+
+def _toml_string_end(text, index):
+    quote = text[index]
+    if text.startswith(quote * 3, index):
+        triple = quote * 3
+        index += 3
+        while index < len(text):
+            if quote == '"' and text[index] == "\\":
+                index += 2
+                continue
+            if text.startswith(triple, index):
+                return index + 3
+            index += 1
+        raise ValueError("unterminated multi-line string")
+    index += 1
+    while index < len(text):
+        char = text[index]
+        if quote == '"' and char == "\\":
+            index += 2
+            continue
+        if char == quote:
+            return index + 1
+        if char == "\n":
+            raise ValueError("unterminated string")
+        index += 1
+    raise ValueError("unterminated string")
+
+
+def _toml_value_end(text, index):
+    if text.startswith(('"""', "'''"), index) or text[index] in "\"'":
+        return _toml_string_end(text, index)
+    if text[index] in "[{":
+        depth = 0
+        while index < len(text):
+            char = text[index]
+            if char in "\"'":
+                index = _toml_string_end(text, index)
+                continue
+            if char == "#":
+                end = text.find("\n", index)
+                index = len(text) if end < 0 else end + 1
+                continue
+            if char in "[{":
+                depth += 1
+            elif char in "]}":
+                depth -= 1
+                if depth == 0:
+                    return index + 1
+            index += 1
+        raise ValueError("unterminated TOML value")
+    end = index
+    while end < len(text) and text[end] not in "#\r\n":
+        end += 1
+    while end > index and text[end - 1] in " \t":
+        end -= 1
+    if end == index:
+        raise ValueError("missing TOML value")
+    return end
+
+
+def _toml_top_level(text):
+    """Return (top-level assignments, index of the first table header)."""
+    assignments, index, length = [], 0, len(text)
+    first_table = length
+    while index < length:
+        line_start = index
+        probe = index
+        while probe < length and text[probe] in " \t":
+            probe += 1
+        if probe >= length:
+            break
+        if text[probe] in "\r\n":
+            end = text.find("\n", probe)
+            index = length if end < 0 else end + 1
+            continue
+        if text[probe] == "#":
+            end = text.find("\n", probe)
+            index = length if end < 0 else end + 1
+            continue
+        if text[probe] == "[":
+            first_table = line_start
+            break
+        segments = []
+        cursor = probe
+        while True:
+            if cursor < length and text[cursor] in "\"'":
+                end = _toml_string_end(text, cursor)
+                raw = text[cursor:end]
+                segment = (json.loads(raw) if raw.startswith('"')
+                           else raw[1:-1])
+                cursor = end
+            else:
+                end = cursor
+                while end < length and (text[end].isalnum() or text[end] in "_-"):
+                    end += 1
+                segment = text[cursor:end]
+                if not segment:
+                    raise ValueError("invalid TOML key")
+                cursor = end
+            segments.append(segment)
+            while cursor < length and text[cursor] in " \t":
+                cursor += 1
+            if cursor < length and text[cursor] == ".":
+                cursor += 1
+                while cursor < length and text[cursor] in " \t":
+                    cursor += 1
+                continue
+            break
+        if cursor >= length or text[cursor] != "=":
+            raise ValueError("expected '=' after TOML key")
+        cursor += 1
+        while cursor < length and text[cursor] in " \t":
+            cursor += 1
+        value_start = cursor
+        value_end = _toml_value_end(text, cursor)
+        assignments.append({"key": ".".join(segments), "line_start": line_start,
+                            "value_start": value_start, "value_end": value_end})
+        newline = text.find("\n", value_end)
+        index = length if newline < 0 else newline + 1
+    return assignments, first_table
+
+
+def _toml_validate(text, label):
+    if _tomllib is not None:
+        try:
+            _tomllib.loads(text)
+        except Exception as exc:
+            raise ValueError(f"{label} is not valid TOML; leaving it unchanged ({exc})") from exc
+    else:
+        _toml_top_level(text)
+
+
+def _toml_decode_string(raw):
+    if raw.startswith('"""'):
+        if _tomllib is not None:
+            parsed = _tomllib.loads("v = " + raw)
+            if isinstance(parsed.get("v"), str):
+                return parsed["v"]
+        raise ValueError("cannot decode multi-line basic string")
+    if raw.startswith('"'):
+        return json.loads(raw)
+    if raw.startswith("'''"):
+        body = raw[3:-3]
+        if body.startswith("\r\n"):
+            body = body[2:]
+        elif body.startswith("\n"):
+            body = body[1:]
+        return body
+    if raw.startswith("'"):
+        return raw[1:-1]
+    raise ValueError("developer_instructions must be a TOML string")
+
+
+def toml_get_string(text, key, label="TOML config"):
+    if not text.strip():
+        return None
+    _toml_validate(text, label)
+    assignments, _ = _toml_top_level(text)
+    matches = [item for item in assignments if item["key"] == key]
+    if not matches:
+        return None
+    if len(matches) > 1:
+        raise ValueError(f"{label}: duplicate key {key!r}")
+    raw = text[matches[0]["value_start"]:matches[0]["value_end"]].strip()
+    try:
+        return _toml_decode_string(raw)
+    except (ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{label}: could not read {key!r} ({exc})") from exc
+
+
+def toml_set_string(text, key, value, label="TOML config"):
+    encoded = json.dumps(value)
+    if not text.strip():
+        return f"{key} = {encoded}\n"
+    _toml_validate(text, label)
+    assignments, first_table = _toml_top_level(text)
+    matches = [item for item in assignments if item["key"] == key]
+    if len(matches) > 1:
+        raise ValueError(f"{label}: duplicate key {key!r}")
+    if matches:
+        item = matches[0]
+        return text[:item["value_start"]] + encoded + text[item["value_end"]:]
+    line = f"{key} = {encoded}\n"
+    if first_table < len(text):
+        before = text[:first_table].rstrip("\n")
+        after = text[first_table:]
+        return (before + "\n" + line + "\n" + after) if before else (line + "\n" + after)
+    if text.endswith("\n"):
+        return text + line
+    return text + "\n" + line
+
+
+def toml_remove_key(text, key, label="TOML config"):
+    if not text.strip():
+        return text
+    _toml_validate(text, label)
+    assignments, _ = _toml_top_level(text)
+    matches = [item for item in assignments if item["key"] == key]
+    if not matches:
+        return text
+    if len(matches) > 1:
+        raise ValueError(f"{label}: duplicate key {key!r}")
+    item = matches[0]
+    start, end = item["line_start"], item["value_end"]
+    newline = text.find("\n", end)
+    end = len(text) if newline < 0 else newline + 1
+    return text[:start] + text[end:]
 
 
 @dataclass
@@ -188,6 +757,7 @@ class Detection:
             "instruction_file": str(_resolve(home, self.adapter.instruction_file)),
             "instruction_exists": self.instruction_exists,
             "channel": self.adapter.channel,
+            "pickup": self.adapter.pickup,
             "project_file": self.adapter.project_file,
             "mcp_config": (str(_resolve(home, self.adapter.mcp_config))
                            if self.adapter.mcp_config else None),
@@ -522,6 +1092,7 @@ class Engine:
         self.cfg = config_dir(self.plat, self.home, self.env)
         self.store = ProfileStore(self.cfg)
         self.state_file = self.cfg / "state.json"
+        self.config_file = self.cfg / "config.json"
         self.backup_root = self.cfg / "backups"
 
     # state ---------------------------------------------------------------
@@ -542,6 +1113,83 @@ class Engine:
                 pending.replace(self.state_file)
             finally:
                 pending.unlink(missing_ok=True)
+
+    # profile policy ------------------------------------------------------
+    def load_config(self):
+        if not self.config_file.exists():
+            return {"default_profile": None, "overrides": {}}
+        try:
+            data = json.loads(self.config_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"config.json is not valid JSON ({exc})") from exc
+        if not isinstance(data, dict):
+            raise ValueError("config.json must contain a JSON object")
+        default = data.get("default_profile")
+        if default is not None and not isinstance(default, str):
+            raise ValueError("default_profile must be a profile slug string")
+        overrides = data.get("overrides") or {}
+        if not isinstance(overrides, dict) or not all(
+                isinstance(key, str) and isinstance(value, str)
+                for key, value in overrides.items()):
+            raise ValueError("overrides must map harness ids to profile slugs")
+        return {"default_profile": default, "overrides": dict(overrides)}
+
+    def save_config(self, config):
+        self.cfg.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=self.cfg,
+                                         prefix="config-", delete=False) as stream:
+            pending = Path(stream.name)
+            try:
+                stream.write(json.dumps(config, indent=2) + "\n")
+                stream.close()
+                pending.replace(self.config_file)
+            finally:
+                pending.unlink(missing_ok=True)
+
+    def set_default_profile(self, slug=None):
+        config = self.load_config()
+        config["default_profile"] = None if slug is None else self.store.get(slug)["slug"]
+        self.save_config(config)
+        return config
+
+    def set_override(self, harness_id, slug=None):
+        known = {adapter.id for adapter in adapters(self.plat, self.home)}
+        if harness_id not in known:
+            raise KeyError(f"unknown harness: {harness_id}")
+        config = self.load_config()
+        if slug is None:
+            config["overrides"].pop(harness_id, None)
+        else:
+            config["overrides"][harness_id] = self.store.get(slug)["slug"]
+        self.save_config(config)
+        return config
+
+    def policy_profile(self, harness_id, config=None):
+        config = config or self.load_config()
+        return config["overrides"].get(harness_id) or config["default_profile"]
+
+    def plan_sync(self, select=False):
+        config = self.load_config()
+        if not config["default_profile"] and not config["overrides"]:
+            raise ValueError("No profile policy is configured. Run: styleforge default <slug> "
+                             "or styleforge assign <harness> <slug>")
+        plans, unmatched = [], []
+        for det in self._targets(None):
+            slug = self.policy_profile(det.adapter.id, config)
+            if not slug:
+                unmatched.append(det.adapter.id)
+                continue
+            _, harness_plans = self.plan_apply(
+                slug, [det.adapter.id], select=select and det.adapter.id == "claude")
+            plans.extend(harness_plans)
+        return config, plans, unmatched
+
+    def sync(self, dry_run=False, select=False):
+        config, plans, unmatched = self.plan_sync(select=select)
+        result = self.apply_plan("policy-sync", plans, dry_run=dry_run)
+        result["policy"] = config
+        result["unmatched"] = unmatched
+        return result
 
     @contextmanager
     def _mutation_lock(self):
@@ -587,10 +1235,23 @@ class Engine:
             return _resolve(self.home, adapter.legacy_instruction_file)
         return None
 
-    def plan_apply(self, profile_slug, harness_ids=None):
+    def plan_apply(self, profile_slug, harness_ids=None, select=False):
         profile = self.store.get(profile_slug)
         plans = []
+        recorded = self.load_state().get("applied", {})
         for det in self._targets(harness_ids):
+            if det.adapter.id == "codex" and select:
+                path = _resolve(self.home, det.adapter.instruction_file)
+                existing = path.read_text(encoding="utf-8") if path.exists() else ""
+                if extract_block(existing):
+                    migration_plan = self._instruction_plan(
+                        det, path, existing, remove_block(existing), True)
+                    migration_plan["profile"] = migration_plan["_profile"] = profile["slug"]
+                    plans.append(migration_plan)
+                native_plan = self._codex_native_plan(det, profile, recorded, True)
+                native_plan["profile"] = native_plan["_profile"] = profile["slug"]
+                plans.append(native_plan)
+                continue
             path = _resolve(self.home, det.adapter.instruction_file)
             existing = path.read_text(encoding="utf-8") if path.exists() else ""
             new = apply_block(existing, profile, det.adapter.prefix)
@@ -608,13 +1269,113 @@ class Engine:
                         new = new[:4] + "alwaysApply: true # StyleForge\n" + new[4:]
             if det.adapter.id == "windsurf" and len(new) > 6000:
                 raise ValueError("Windsurf rule would exceed StyleForge's 6,000-character safety limit")
-            plans.append(self._instruction_plan(det, path, existing, new))
+            plan = self._instruction_plan(det, path, existing, new)
+            plan["profile"] = plan["_profile"] = profile["slug"]
+            plans.append(plan)
             legacy = self._legacy_path(det.adapter)
             if legacy and legacy.is_file():
                 old = legacy.read_text(encoding="utf-8")
                 if extract_block(old):
-                    plans.append(self._instruction_plan(det, legacy, old, remove_block(old), True))
+                    migration_plan = self._instruction_plan(
+                        det, legacy, old, remove_block(old), True)
+                    migration_plan["profile"] = migration_plan["_profile"] = profile["slug"]
+                    plans.append(migration_plan)
+            if det.adapter.id == "codex":
+                cleanup = self._codex_native_plan(det, profile, recorded, False)
+                if cleanup is not None:
+                    cleanup["profile"] = cleanup["_profile"] = profile["slug"]
+                    plans.append(cleanup)
+            if det.adapter.id == "claude" and select:
+                selector = self._claude_selector_plan(det, recorded)
+                selector["profile"] = selector["_profile"] = profile["slug"]
+                plans.append(selector)
+            if det.adapter.id == "opencode":
+                config_plan = self._opencode_instructions_plan(det)
+                config_plan["profile"] = config_plan["_profile"] = profile["slug"]
+                plans.append(config_plan)
         return profile, plans
+
+    def _opencode_config_path(self):
+        for rel in OPENCODE_CONFIG_CANDIDATES:
+            path = _resolve(self.home, rel)
+            if path.exists():
+                return path
+        return _resolve(self.home, OPENCODE_CONFIG_CANDIDATES[0])
+
+    def _opencode_instructions_plan(self, det):
+        path = self._opencode_config_path()
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        label = f"OpenCode config ({path})"
+        present = (OPENCODE_INSTRUCTION_ENTRY in jsonc_list_get(existing, "instructions", label)
+                   if existing.strip() else False)
+        new = (existing if present else jsonc_list_add(
+            existing, "instructions", OPENCODE_INSTRUCTION_ENTRY, label))
+        plan = self._instruction_plan(det, path, existing, new)
+        plan.update({"name": "OpenCode instructions array", "kind": "opencode-instructions",
+                     "_entry": OPENCODE_INSTRUCTION_ENTRY, "_added": not present})
+        return plan
+
+    def _codex_config_path(self):
+        return _resolve(self.home, ".codex/config.toml")
+
+    def _codex_native_plan(self, det, profile, recorded, enable):
+        path = self._codex_config_path()
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        label = f"Codex config ({path})"
+        current = (toml_get_string(existing, "developer_instructions", label)
+                   if existing.strip() else None)
+        saved = recorded.get(det.adapter.id, {}).get("developer_instructions")
+        if enable:
+            new_value = apply_block(current or "", profile)
+            new_text = (existing if current == new_value
+                        else toml_set_string(existing, "developer_instructions",
+                                             new_value, label))
+            plan = self._instruction_plan(det, path, existing, new_text)
+            plan.update({"name": "Codex developer instructions",
+                         "kind": "codex-developer-instructions",
+                         "_previous": current, "_value": new_value, "_enable": True})
+            return plan
+        if not saved or not existing.strip() or current is None:
+            return None
+        previous = saved.get("previous")
+        if current == saved.get("applied_value"):
+            if previous is None:
+                new_text = toml_remove_key(existing, "developer_instructions", label)
+            else:
+                new_text = toml_set_string(existing, "developer_instructions", previous, label)
+        elif extract_block(current):
+            stripped = remove_block(current)
+            if stripped.strip():
+                new_text = toml_set_string(existing, "developer_instructions", stripped, label)
+            elif previous is None:
+                new_text = toml_remove_key(existing, "developer_instructions", label)
+            else:
+                new_text = toml_set_string(existing, "developer_instructions", previous, label)
+        else:
+            return None
+        if new_text == existing:
+            return None
+        plan = self._instruction_plan(det, path, existing, new_text)
+        plan.update({"name": "Codex developer instructions",
+                     "kind": "codex-developer-instructions",
+                     "_previous": None, "_value": None, "_enable": False})
+        return plan
+
+    def _claude_selector_plan(self, det, recorded):
+        path = _resolve(self.home, CLAUDE_SETTINGS)
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        label = f"Claude Code settings ({path})"
+        current = jsonc_get(existing, "outputStyle", label) if existing.strip() else None
+        previous = current
+        saved = recorded.get(det.adapter.id, {}).get("output_style") or {}
+        if current == CLAUDE_STYLE_NAME and "previous" in saved:
+            previous = saved["previous"]
+        new = (existing if current == CLAUDE_STYLE_NAME
+               else jsonc_set(existing, "outputStyle", CLAUDE_STYLE_NAME, label))
+        plan = self._instruction_plan(det, path, existing, new)
+        plan.update({"name": "Claude Code output-style selector", "kind": "selector",
+                     "_previous": previous, "_selected": CLAUDE_STYLE_NAME})
+        return plan
 
     @staticmethod
     def _instruction_plan(det, path, existing, new, migration=False):
@@ -629,20 +1390,27 @@ class Engine:
             "_new": new,
         }
 
-    def apply(self, profile_slug, harness_ids=None, dry_run=False):
-        profile, plans = self.plan_apply(profile_slug, harness_ids)
+    def apply(self, profile_slug, harness_ids=None, dry_run=False, select=False):
+        profile, plans = self.plan_apply(profile_slug, harness_ids, select=select)
         return self.apply_plan(profile, plans, dry_run)
 
+    @staticmethod
+    def _profile_slug(profile):
+        if isinstance(profile, dict):
+            return profile["slug"]
+        return profile or "policy-sync"
+
     def apply_plan(self, profile, plans, dry_run=False):
+        slug = self._profile_slug(profile)
         if dry_run:
             results = [{k: v for k, v in plan.items() if not k.startswith("_")}
                        | {"action": "dry-run"} for plan in plans]
-            return {"profile": profile["slug"], "dry_run": True, "results": results}
+            return {"profile": slug, "dry_run": True, "results": results}
         with self._mutation_lock():
-            results = self._apply_plan_locked(profile, plans)
-        return {"profile": profile["slug"], "dry_run": False, "results": results}
+            results = self._apply_plan_locked(slug, plans)
+        return {"profile": slug, "dry_run": False, "results": results}
 
-    def _apply_plan_locked(self, profile, plans):
+    def _apply_plan_locked(self, profile_slug, plans):
         state = self.load_state()
         results = []
         dets = {d.adapter.id: d for d in self.detections()}
@@ -660,6 +1428,53 @@ class Engine:
                 continue
             det = dets[plan["harness"]]
             backup = self._backup(det, path)
+            if plan.get("kind") == "selector":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(plan["_new"], encoding="utf-8")
+                applied = state["applied"].setdefault(plan["harness"], {})
+                applied["output_style"] = {
+                    "path": str(path), "previous": plan["_previous"],
+                    "selected": plan["_selected"], "backup": backup,
+                    "applied_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                }
+                self.save_state(state)
+                entry.update(action="selected", backup=backup)
+                results.append(entry)
+                continue
+            if plan.get("kind") == "opencode-instructions":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(plan["_new"], encoding="utf-8")
+                applied = state["applied"].setdefault(plan["harness"], {})
+                applied["instructions_entry"] = {
+                    "path": str(path), "entry": plan["_entry"], "added": plan["_added"],
+                    "backup": backup, "applied_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                }
+                self.save_state(state)
+                entry.update(action="registered", backup=backup)
+                results.append(entry)
+                continue
+            if plan.get("kind") == "codex-developer-instructions":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(plan["_new"], encoding="utf-8")
+                applied = state["applied"].setdefault(plan["harness"], {})
+                if plan.get("_enable"):
+                    value = plan["_value"]
+                    block = extract_block(value) or ""
+                    applied["developer_instructions"] = {
+                        "path": str(path), "previous": plan["_previous"],
+                        "applied_value": value,
+                        "block_sha256": hashlib.sha256(block.encode()).hexdigest(),
+                        "backup": backup,
+                        "applied_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                    }
+                    action = "configured"
+                else:
+                    applied.pop("developer_instructions", None)
+                    action = "unconfigured"
+                self.save_state(state)
+                entry.update(action=action, backup=backup)
+                results.append(entry)
+                continue
             if plan["migration"]:
                 path.write_text(plan["_new"], encoding="utf-8")
                 entry.update(action="migrated-legacy", backup=backup)
@@ -668,12 +1483,18 @@ class Engine:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(plan["_new"], encoding="utf-8")
             block = extract_block(plan["_new"]) or ""
-            state["applied"][plan["harness"]] = {
-                "profile": profile["slug"], "path": str(path),
+            previous_state = state["applied"].get(plan["harness"], {})
+            new_state = {
+                "profile": plan.get("_profile") or profile_slug, "path": str(path),
                 "block_sha256": hashlib.sha256(block.encode()).hexdigest(),
                 "applied_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "backup": backup,
             }
+            for extra_key in ("output_style", "instructions_entry",
+                              "developer_instructions"):
+                if extra_key in previous_state:
+                    new_state[extra_key] = previous_state[extra_key]
+            state["applied"][plan["harness"]] = new_state
             self.save_state(state)
             entry.update(action="applied", backup=backup)
             results.append(entry)
@@ -694,20 +1515,78 @@ class Engine:
                 if block:
                     slug = block_profile_slug(legacy_text)
                     path = legacy
+            codex_config = self._codex_config_path() if det.adapter.id == "codex" else None
+            codex_value = None
+            if codex_config is not None and codex_config.is_file():
+                try:
+                    config_text = codex_config.read_text(encoding="utf-8")
+                    if config_text.strip():
+                        codex_value = toml_get_string(
+                            config_text, "developer_instructions", str(codex_config))
+                except (OSError, ValueError):
+                    codex_value = None
+            if isinstance(codex_value, str) and extract_block(codex_value):
+                block = extract_block(codex_value)
+                slug = block_profile_slug(codex_value)
+                path = codex_config
             recorded = state["applied"].get(det.adapter.id, {})
             drift = False
             if block and recorded.get("block_sha256"):
                 drift = (hashlib.sha256(block.encode()).hexdigest()
                          != recorded["block_sha256"])
-            rows.append({
+            channel = det.adapter.channel if path != legacy else "Legacy Markdown"
+            if codex_config is not None and path == codex_config:
+                channel = "Developer instructions"
+                drift = False
+                recorded_native = recorded.get("developer_instructions", {})
+                if block and recorded_native.get("block_sha256"):
+                    drift = (hashlib.sha256(block.encode()).hexdigest()
+                             != recorded_native["block_sha256"])
+            row = {
                 "harness": det.adapter.id, "name": det.adapter.name,
-                "channel": det.adapter.channel if path != legacy else "Legacy Markdown",
+                "channel": channel,
+                "pickup": det.adapter.pickup,
                 "detected": det.detected, "confidence": det.confidence,
                 "binary": det.binary or None, "path": str(path),
                 "applied_profile": slug, "drift": drift,
                 "backup": recorded.get("backup"),
                 "applied_at": recorded.get("applied_at"),
-            })
+            }
+            if det.adapter.id == "codex":
+                row["developer_instructions"] = {
+                    "path": str(codex_config),
+                    "present": codex_value is not None,
+                    "active": bool(isinstance(codex_value, str)
+                                   and extract_block(codex_value)),
+                }
+            if det.adapter.id == "claude":
+                settings_path = _resolve(self.home, CLAUDE_SETTINGS)
+                selected = False
+                if settings_path.is_file():
+                    try:
+                        settings_text = settings_path.read_text(encoding="utf-8")
+                        selected = (bool(settings_text.strip()) and jsonc_get(
+                            settings_text, "outputStyle", str(settings_path)) == CLAUDE_STYLE_NAME)
+                    except (OSError, ValueError):
+                        selected = False
+                row["selector"] = {"path": str(settings_path), "name": CLAUDE_STYLE_NAME,
+                                   "selected": selected}
+            if det.adapter.id == "opencode":
+                config_path = self._opencode_config_path()
+                registered = False
+                if config_path.is_file():
+                    try:
+                        config_text = config_path.read_text(encoding="utf-8")
+                        registered = (bool(config_text.strip()) and OPENCODE_INSTRUCTION_ENTRY
+                                      in jsonc_list_get(config_text, "instructions",
+                                                        str(config_path)))
+                    except (OSError, ValueError):
+                        registered = False
+                row["instructions_config"] = {
+                    "path": str(config_path), "entry": OPENCODE_INSTRUCTION_ENTRY,
+                    "registered": registered,
+                }
+            rows.append(row)
         return rows
 
     def remove(self, harness_ids=None):
@@ -725,38 +1604,177 @@ class Engine:
                 if extract_block(legacy_text):
                     backup = self._backup(det, legacy)
                     legacy.write_text(remove_block(legacy_text), encoding="utf-8")
-                    state["applied"].pop(det.adapter.id, None)
                     results.append({"harness": det.adapter.id, "action": "removed-block",
                                     "path": str(legacy), "backup": backup})
             if not path.exists():
                 results.append({"harness": det.adapter.id, "action": "no-file",
                                 "path": str(path)})
-                continue
-            existing = path.read_text(encoding="utf-8")
-            if not extract_block(existing):
-                results.append({"harness": det.adapter.id, "action": "no-block",
-                                "path": str(path)})
-                continue
-            backup = self._backup(det, path)
-            new = remove_block(existing, det.adapter.prefix)
-            if det.adapter.id == "continue":
-                new = new.replace("alwaysApply: true # StyleForge\n", "", 1)
-                if new.startswith(det.adapter.prefix):
-                    new = new[len(det.adapter.prefix):]
-            # If only our frontmatter/whitespace remains, remove the file.
-            remainder = new.replace(det.adapter.prefix, "").strip() \
-                if det.adapter.prefix else new.strip()
-            if not remainder:
-                path.unlink()
-                action = "removed-file"
             else:
-                path.write_text(new, encoding="utf-8")
-                action = "removed-block"
+                existing = path.read_text(encoding="utf-8")
+                if not extract_block(existing):
+                    results.append({"harness": det.adapter.id, "action": "no-block",
+                                    "path": str(path)})
+                else:
+                    backup = self._backup(det, path)
+                    new = remove_block(existing, det.adapter.prefix)
+                    if det.adapter.id == "continue":
+                        new = new.replace("alwaysApply: true # StyleForge\n", "", 1)
+                        if new.startswith(det.adapter.prefix):
+                            new = new[len(det.adapter.prefix):]
+                    # If only our frontmatter/whitespace remains, remove the file.
+                    remainder = new.replace(det.adapter.prefix, "").strip() \
+                        if det.adapter.prefix else new.strip()
+                    if not remainder:
+                        path.unlink()
+                        action = "removed-file"
+                    else:
+                        path.write_text(new, encoding="utf-8")
+                        action = "removed-block"
+                    results.append({"harness": det.adapter.id, "action": action,
+                                    "path": str(path), "backup": backup})
+            if det.adapter.id == "claude":
+                self._restore_claude_selector(det, state, results)
+            if det.adapter.id == "opencode":
+                self._restore_opencode_entry(det, state, results)
+            if det.adapter.id == "codex":
+                self._restore_codex_instructions(det, state, results)
             state["applied"].pop(det.adapter.id, None)
-            results.append({"harness": det.adapter.id, "action": action,
-                            "path": str(path), "backup": backup})
         self.save_state(state)
         return results
+
+    def _restore_claude_selector(self, det, state, results):
+        recorded = (state["applied"].get(det.adapter.id) or {}).get("output_style")
+        if not recorded:
+            return
+        path = Path(recorded.get("path") or _resolve(self.home, CLAUDE_SETTINGS))
+        label = f"Claude Code settings ({path})"
+        if not path.is_file():
+            results.append({"harness": det.adapter.id, "action": "selector-missing",
+                            "path": str(path)})
+            return
+        existing = path.read_text(encoding="utf-8")
+        try:
+            current = (jsonc_get(existing, "outputStyle", label)
+                       if existing.strip() else None)
+        except ValueError as exc:
+            results.append({"harness": det.adapter.id, "action": "selector-skipped",
+                            "path": str(path), "message": str(exc)})
+            return
+        if current != recorded.get("selected"):
+            results.append({"harness": det.adapter.id, "action": "selector-kept",
+                            "path": str(path),
+                            "message": f"outputStyle is now {current!r}; left unchanged"})
+            return
+        previous = recorded.get("previous")
+        if previous is None:
+            new = jsonc_remove(existing, "outputStyle", label)
+            action = "selector-removed"
+        else:
+            new = jsonc_set(existing, "outputStyle", previous, label)
+            action = "selector-restored"
+        if new == existing:
+            results.append({"harness": det.adapter.id, "action": "selector-unchanged",
+                            "path": str(path)})
+            return
+        backup = self._backup(det, path)
+        path.write_text(new, encoding="utf-8")
+        results.append({"harness": det.adapter.id, "action": action,
+                        "path": str(path), "backup": backup})
+
+    def _restore_opencode_entry(self, det, state, results):
+        recorded = (state["applied"].get(det.adapter.id) or {}).get("instructions_entry")
+        if not recorded:
+            return
+        path = Path(recorded.get("path") or self._opencode_config_path())
+        label = f"OpenCode config ({path})"
+        if not path.is_file():
+            results.append({"harness": det.adapter.id, "action": "instructions-config-missing",
+                            "path": str(path)})
+            return
+        existing = path.read_text(encoding="utf-8")
+        try:
+            entries = (jsonc_list_get(existing, "instructions", label)
+                       if existing.strip() else [])
+        except ValueError as exc:
+            results.append({"harness": det.adapter.id, "action": "instructions-config-skipped",
+                            "path": str(path), "message": str(exc)})
+            return
+        if recorded["entry"] not in entries:
+            results.append({"harness": det.adapter.id, "action": "instructions-entry-absent",
+                            "path": str(path)})
+            return
+        if not recorded.get("added"):
+            results.append({"harness": det.adapter.id, "action": "instructions-entry-kept",
+                            "path": str(path)})
+            return
+        new = jsonc_list_remove(existing, "instructions", recorded["entry"], label)
+        if new == existing:
+            results.append({"harness": det.adapter.id, "action": "instructions-entry-absent",
+                            "path": str(path)})
+            return
+        backup = self._backup(det, path)
+        path.write_text(new, encoding="utf-8")
+        results.append({"harness": det.adapter.id, "action": "instructions-removed",
+                        "path": str(path), "backup": backup})
+
+    def _restore_codex_instructions(self, det, state, results):
+        recorded = (state["applied"].get(det.adapter.id) or {}).get("developer_instructions")
+        if not recorded:
+            return
+        path = Path(recorded.get("path") or self._codex_config_path())
+        label = f"Codex config ({path})"
+        if not path.is_file():
+            results.append({"harness": det.adapter.id,
+                            "action": "developer-instructions-missing",
+                            "path": str(path)})
+            return
+        existing = path.read_text(encoding="utf-8")
+        try:
+            current = (toml_get_string(existing, "developer_instructions", label)
+                       if existing.strip() else None)
+        except ValueError as exc:
+            results.append({"harness": det.adapter.id,
+                            "action": "developer-instructions-skipped",
+                            "path": str(path), "message": str(exc)})
+            return
+        if current is None:
+            results.append({"harness": det.adapter.id,
+                            "action": "developer-instructions-absent",
+                            "path": str(path)})
+            return
+        previous = recorded.get("previous")
+        if current == recorded.get("applied_value"):
+            if previous is None:
+                new = toml_remove_key(existing, "developer_instructions", label)
+                action = "developer-instructions-removed"
+            else:
+                new = toml_set_string(existing, "developer_instructions", previous, label)
+                action = "developer-instructions-restored"
+        elif extract_block(current):
+            stripped = remove_block(current)
+            if stripped.strip():
+                new = toml_set_string(existing, "developer_instructions", stripped, label)
+                action = "developer-instructions-block-removed"
+            elif previous is None:
+                new = toml_remove_key(existing, "developer_instructions", label)
+                action = "developer-instructions-removed"
+            else:
+                new = toml_set_string(existing, "developer_instructions", previous, label)
+                action = "developer-instructions-restored"
+        else:
+            results.append({"harness": det.adapter.id,
+                            "action": "developer-instructions-kept",
+                            "path": str(path)})
+            return
+        if new == existing:
+            results.append({"harness": det.adapter.id,
+                            "action": "developer-instructions-unchanged",
+                            "path": str(path)})
+            return
+        backup = self._backup(det, path)
+        path.write_text(new, encoding="utf-8")
+        results.append({"harness": det.adapter.id, "action": action,
+                        "path": str(path), "backup": backup})
 
     # project scaffold ------------------------------------------------------
     def init_project(self, project: Path, force=False):
@@ -797,6 +1815,46 @@ class Engine:
         return {"platform": self.plat, "home": str(self.home),
                 "config_dir": str(self.cfg), "checks": checks,
                 "ok": all(c["ok"] for c in checks)}
+
+    def audit(self, project=None):
+        """One machine-wide view: applied profiles, channels, pickup evidence,
+        drift, instruction findings, and doctor checks for every harness."""
+        from .scan import scan_instructions
+        rows = self.status()
+        reports = {report["harness"]: report for report in scan_instructions(self, None, project)}
+        doctor = self.doctor()
+        config = self.load_config()
+        harnesses, drift, provisional, mismatch, finding_count = [], [], [], [], 0
+        for row in rows:
+            report = reports.get(row["harness"], {"files": [], "findings": []})
+            entry = dict(row)
+            entry["scan"] = report
+            policy_slug = self.policy_profile(row["harness"], config)
+            entry["policy_profile"] = policy_slug
+            if row["drift"]:
+                drift.append(row["harness"])
+            if row["detected"] and row["pickup"] == "provisional":
+                provisional.append(row["harness"])
+            if (policy_slug and (row["detected"] or row["applied_profile"])
+                    and row["applied_profile"] != policy_slug):
+                mismatch.append(row["harness"])
+            finding_count += len(report["findings"])
+            harnesses.append(entry)
+        return {
+            "platform": self.plat, "home": str(self.home), "config_dir": str(self.cfg),
+            "policy": config,
+            "summary": {
+                "harnesses_detected": sum(1 for row in rows if row["detected"]),
+                "profiles_applied": sum(1 for row in rows if row["applied_profile"]),
+                "drift": drift,
+                "provisional_pickup": provisional,
+                "policy_mismatch": mismatch,
+                "instruction_findings": finding_count,
+                "doctor_ok": doctor["ok"],
+            },
+            "harnesses": harnesses,
+            "doctor": doctor,
+        }
 
 
 STATUS_TEMPLATE = """# Project status — truth ledger
@@ -889,10 +1947,11 @@ def mcp_tools():
          "inputSchema": s({"slug": strp, "fields": {"type": "object"}},
                           ["slug", "fields"])},
         {"name": "apply_profile",
-         "description": "Apply a profile to detected harnesses (managed block + backups). dry_run defaults to true; pass dry_run=false to actually write.",
+         "description": "Apply a profile to detected harnesses (managed block + backups). dry_run defaults to true; pass dry_run=false to actually write. Set select=true to also select the StyleForge output style globally in Claude Code.",
          "inputSchema": s({"slug": strp,
                            "harnesses": {"type": "array", "items": strp},
-                           "dry_run": {"type": "boolean", "default": True}},
+                           "dry_run": {"type": "boolean", "default": True},
+                           "select": {"type": "boolean", "default": False}},
                           ["slug"])},
         {"name": "status",
          "description": "Which profile is applied to which harness, with drift detection.",
@@ -904,6 +1963,24 @@ def mcp_tools():
         {"name": "scan",
          "description": "Report instruction budgets, duplicates, and candidate conflicts.",
          "inputSchema": s({"harnesses": {"type": "array", "items": strp}, "project": strp})},
+        {"name": "audit",
+         "description": "Cross-harness audit: detection, applied profiles, channels, pickup evidence, drift, instruction findings, doctor checks.",
+         "inputSchema": s({"project": strp})},
+        {"name": "set_policy",
+         "description": "Set the global profile policy used by sync: default_profile and per-harness overrides. Omitted keys stay unchanged; an empty default_profile clears it; clear_overrides removes the listed harness overrides.",
+         "inputSchema": s({"default_profile": strp,
+                           "overrides": {"type": "object"},
+                           "clear_overrides": {"type": "array", "items": strp}})},
+        {"name": "sync",
+         "description": "Apply the configured profile policy to all detected harnesses (per-harness overrides, then default). dry_run defaults to true.",
+         "inputSchema": s({"dry_run": {"type": "boolean", "default": True},
+                           "select": {"type": "boolean", "default": False}})},
+        {"name": "verify",
+         "description": "Run checks configured in .styleforge-checks.json and save a snapshot-bound local receipt.",
+         "inputSchema": s({"path": strp, "staged": {"type": "boolean"}})},
+        {"name": "receipt",
+         "description": "Show the latest verification receipt for a repository and whether it is stale.",
+         "inputSchema": s({"path": strp})},
     ]
 
 
@@ -927,7 +2004,8 @@ def mcp_call(engine: Engine, name: str, args: dict):
         return engine.store.save(p)
     if name == "apply_profile":
         return engine.apply(args["slug"], args.get("harnesses"),
-                            dry_run=args.get("dry_run", True))
+                            dry_run=args.get("dry_run", True),
+                            select=bool(args.get("select", False)))
     if name == "status":
         return engine.status()
     if name == "check":
@@ -937,6 +2015,25 @@ def mcp_call(engine: Engine, name: str, args: dict):
     if name == "scan":
         from .scan import scan_instructions
         return scan_instructions(engine, args.get("harnesses"), args.get("project"))
+    if name == "audit":
+        return engine.audit(args.get("project"))
+    if name == "set_policy":
+        if "default_profile" in args:
+            engine.set_default_profile(args.get("default_profile") or None)
+        for harness_id in args.get("clear_overrides") or []:
+            engine.set_override(harness_id, None)
+        for harness_id, slug in (args.get("overrides") or {}).items():
+            engine.set_override(harness_id, slug)
+        return engine.load_config()
+    if name == "sync":
+        return engine.sync(dry_run=args.get("dry_run", True),
+                           select=bool(args.get("select", False)))
+    if name == "verify":
+        from .receipts import verify as run_verify
+        return run_verify(args.get("path", "."), staged=bool(args.get("staged", False)))
+    if name == "receipt":
+        from .receipts import receipt_status
+        return receipt_status(args.get("path", "."))
     raise KeyError(f"unknown tool {name!r}")
 
 

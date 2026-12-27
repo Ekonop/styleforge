@@ -15,14 +15,17 @@ export interface Harness {
   detected: boolean;
   confidence: string;
   channel: string;
+  pickup?: string;
   path: string;
   applied_profile: string | null;
   drift: boolean;
+  selector?: { path: string; name: string; selected: boolean };
 }
 
 export interface Change {
   harness: string;
   name: string;
+  kind?: string;
   path: string;
   exists: boolean;
   changed: boolean;
@@ -54,7 +57,7 @@ export interface ScanReport {
 }
 
 type Workspace = { profiles: Profile[]; harnesses: Harness[] };
-export type Preview = { token: string; results: Change[] };
+export type Preview = { token: string; results: Change[]; warnings?: ScanReport[] };
 
 function request<T>(request: object) {
   return invoke<T>("workspace_request", { request });
@@ -62,10 +65,10 @@ function request<T>(request: object) {
 
 export const api = {
   workspace: () => request<Workspace>({ action: "workspace" }),
-  preview: (profile: string, harnesses: string[]) =>
-    request<Preview>({ action: "preview", profile, harnesses }),
-  apply: (profile: string, harnesses: string[], token: string) =>
-    request<{ results: Change[] }>({ action: "apply", profile, harnesses, token }),
+  preview: (profile: string, harnesses: string[], select = false) =>
+    request<Preview>({ action: "preview", profile, harnesses, select }),
+  apply: (profile: string, harnesses: string[], token: string, select = false) =>
+    request<{ results: Change[] }>({ action: "apply", profile, harnesses, token, select }),
   check: (path: string, staged: boolean, status: boolean) =>
     request<CheckReport>({ action: "check", path, staged, status }),
   scan: (harnesses: string[], project?: string) =>
