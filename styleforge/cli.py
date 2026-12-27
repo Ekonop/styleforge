@@ -12,6 +12,18 @@ from .receipts import receipt_status, verify
 from .scan import scan_instructions
 
 
+def _configure_output():
+    """Keep Unicode output from failing on legacy Windows console code pages."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
 def _print_json(obj):
     print(json.dumps(obj, indent=2))
 
@@ -431,6 +443,7 @@ def cmd_scan(eng, args):
 
 
 def main(argv=None):
+    _configure_output()
     ap = argparse.ArgumentParser(
         prog="styleforge",
         description="Character/output-style profiles for every AI agent harness "
