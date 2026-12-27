@@ -1,6 +1,6 @@
 # StyleForge — Handover Doc
 
-**Date:** 2026-12-25 (IST) · **Owner:** Vansh Pratap Singh (Ekonop) · **Status:** v1 built and installed locally; v2 designed (research + multi-agent discussion complete), **not built**; **not published** to GitHub. Vansh approved open-sourcing it. Whoever picks this up: build v2 per §5, then publish per §7.
+**Date:** 2026-12-25 (IST) · **Owner:** Vansh Pratap Singh (Ekonop) · **Status:** published as v0.2.0 at https://github.com/Ekonop/styleforge (see STATUS.md for verified vs unverified state). The sections below are the original v1→v2 handover and research; the implementation now also includes v2.5 work (native OpenCode/Codex channels, global profile policy/sync, machine audit, snapshot-bound verification receipts).
 
 ---
 
