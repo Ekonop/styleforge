@@ -46,7 +46,7 @@ def platform_name() -> str:
 
 
 def home_dir(env=None) -> Path:
-    env = env or os.environ
+    env = os.environ if env is None else env
     override = env.get("STYLEFORGE_HOME")
     if override:
         return Path(override)
@@ -57,7 +57,7 @@ def config_dir(plat=None, home=None, env=None) -> Path:
     """Per-OS config directory for StyleForge itself."""
     plat = plat or platform_name()
     home = Path(home) if home else home_dir(env)
-    env = env or os.environ
+    env = os.environ if env is None else env
     if env.get("STYLEFORGE_CONFIG_DIR"):
         return Path(env["STYLEFORGE_CONFIG_DIR"])
     if plat == "windows":
@@ -768,7 +768,7 @@ class Detection:
 def detect(plat=None, home=None, env=None):
     plat = plat or platform_name()
     home = Path(home) if home else home_dir(env)
-    env = env or os.environ
+    env = os.environ if env is None else env
     path = env.get("PATH", os.environ.get("PATH", ""))
     # Many harnesses install into ~/.local/bin which non-login shells miss.
     extra = [str(home / ".local" / "bin")]

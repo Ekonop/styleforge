@@ -125,6 +125,13 @@ class TestPlatformPaths(unittest.TestCase):
         self.assertEqual(config_dir("windows", home, {"APPDATA": "C:/Users/t/AppData/Roaming"}),
                          Path("C:/Users/t/AppData/Roaming") / "StyleForge")
 
+    def test_explicit_empty_env_ignores_process_xdg(self):
+        from unittest import mock
+
+        with mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": "/tmp/other-xdg"}, clear=False):
+            self.assertEqual(config_dir("linux", Path("/home/test"), {}),
+                             Path("/home/test/.config/styleforge"))
+
     def test_windows_binary_names(self):
         codex = next(a for a in adapters("windows", Path("/h")) if a.id == "codex")
         self.assertIn("codex.exe", codex.binary_names("windows"))
@@ -146,6 +153,7 @@ class TestMCP(FakeHome):
     def test_mcp_stdio_handshake(self):
         root = Path(__file__).resolve().parents[1]
         env = dict(os.environ, STYLEFORGE_HOME=str(self.home),
+                   STYLEFORGE_CONFIG_DIR=str(self.home / ".config" / "styleforge"),
                    PYTHONPATH=str(root))
         msgs = [
             {"jsonrpc": "2.0", "id": 1, "method": "initialize",
