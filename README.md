@@ -1,5 +1,7 @@
 # StyleForge
 
+![Python](https://img.shields.io/badge/python-3.9%2B-1f2937?style=flat-square) ![MCP](https://img.shields.io/badge/MCP-supported-0284c7?style=flat-square) ![Platform](https://img.shields.io/badge/profiles-AI%20Agent%20Harnesses-0f766e?style=flat-square)
+
 StyleForge applies reusable instruction profiles across local AI agent harnesses
 and checks Git changes for markers of unfinished work. A profile nudges; gates
 catch; neither guarantees.
