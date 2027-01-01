@@ -1,0 +1,22 @@
+diagram flow
+name architecture
+title StyleForge Workflow
+desc Apply reusable instruction profiles across local AI agent harnesses, audit configuration drift, and gate Git changes with a desktop UI and MCP server.
+band AI agent harnesses · audit · git gates
+accent #0284c7
+speed 1.0
+
+node profiles "Profiles" col=0 icon=layers tag="reusable rules"
+  item "Instruction templates"
+  item "Cross-harness config"
+
+node forge "StyleForge Core" col=1 icon=shield tag="Python + Tauri"
+  item "Apply & audit drift"
+  item "MCP server interface"
+
+node harnesses "Agent Harnesses" col=2 icon=terminal tag="local + Git gates"
+  item "Sync agent config files"
+  item "Gate commits on drift"
+
+link profiles forge "load → validate" sub="profile specs" style=fwd tone=signal
+link forge harnesses "sync → gate" sub="pre-commit" style=bi tone=media

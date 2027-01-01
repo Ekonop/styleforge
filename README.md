@@ -2,6 +2,17 @@
 
 ![Python](https://img.shields.io/badge/python-3.9%2B-1f2937?style=flat-square) ![MCP](https://img.shields.io/badge/MCP-supported-0284c7?style=flat-square) ![Platform](https://img.shields.io/badge/profiles-AI%20Agent%20Harnesses-0f766e?style=flat-square)
 
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.svg" />
+    <img src="docs/assets/architecture-dark.svg" width="900" alt="Apply reusable instruction profiles across local AI agent harnesses, audit configuration drift, and gate Git changes with a desktop UI and MCP server." />
+  </picture>
+  <br />
+  <sub>Generated from <a href="diagrams/architecture.motion"><code>diagrams/architecture.motion</code></a> using <a href="https://github.com/Ekonop/readme-motion">readme-motion</a>.</sub>
+</p>
+
 StyleForge applies reusable instruction profiles across local AI agent harnesses
 and checks Git changes for markers of unfinished work. A profile nudges; gates
 catch; neither guarantees.

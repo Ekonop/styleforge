@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1232 250" width="1232" height="250" role="img" aria-label="Apply reusable instruction profiles across local AI agent harnesses, audit configuration drift, and gate Git changes with a desktop UI and MCP server.">
+  <title>StyleForge Workflow</title>
+  <desc>Apply reusable instruction profiles across local AI agent harnesses, audit configuration drift, and gate Git changes with a desktop UI and MCP server.</desc>
+  <defs>
+    <style>
+      .sans{font-family:-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Inter, sans-serif}
+      .mono{font-family:ui-monospace, "SF Mono", Menlo, Consolas, monospace}
+      .flow-fwd{stroke-dasharray:6 6;animation:rmDash 1.4s linear infinite}
+      .flow-bi{stroke-dasharray:7 5;animation:rmDash 1s linear infinite}
+      @keyframes rmDash{from{stroke-dashoffset:24}to{stroke-dashoffset:0}}
+      @keyframes rmPk1{0%{transform:translateX(0);opacity:0}10%{opacity:1}90%{opacity:1}100%{transform:translateX(28px);opacity:0}}
+      @keyframes rmPk2{0%{transform:translateX(0);opacity:0}10%{opacity:1}90%{opacity:1}100%{transform:translateX(28px);opacity:0}}
+      @keyframes rmPk3{0%{transform:translateX(0);opacity:0}10%{opacity:1}90%{opacity:1}100%{transform:translateX(28px);opacity:0}}
+      @keyframes rmPk4{0%{transform:translateX(0);opacity:0}10%{opacity:1}90%{opacity:1}100%{transform:translateX(28px);opacity:0}}
+      @media (prefers-reduced-motion: reduce){.flow-fwd,.flow-bi,.pkt{animation:none!important}.pkt{opacity:0!important}}
+    </style>
+    <linearGradient id="rmBg" x1="0%" y1="0%" x2="100%" y2="100%"><stop offset="0%" stop-color="#0b0d13"/><stop offset="100%" stop-color="#111622"/></linearGradient>
+    <linearGradient id="rmL0" gradientUnits="userSpaceOnUse" x1="260" y1="0" x2="496" y2="0"><stop offset="0%" stop-color="#60a5fa"/><stop offset="100%" stop-color="#818cf8"/></linearGradient>
+    <linearGradient id="rmL1" gradientUnits="userSpaceOnUse" x1="736" y1="0" x2="972" y2="0"><stop offset="0%" stop-color="#22c55e"/><stop offset="100%" stop-color="#3b82f6"/></linearGradient>
+  </defs>
+
+  <rect x="0" y="0" width="1232" height="250" rx="16" fill="url(#rmBg)"/>
+  <rect x="0.5" y="0.5" width="1231" height="249" rx="15.5" fill="none" stroke="#ffffff" stroke-opacity="0.12"/>
+  <rect x="256" y="12" width="720" height="218" rx="14" fill="#0f1420" fill-opacity="0.70" stroke="#0284c7" stroke-opacity="0.26" stroke-dasharray="4 4"/>
+  <text x="616" y="37" text-anchor="middle" class="sans" font-size="13.5" font-weight="650" fill="#5bafdb">AI agent harnesses · audit · git gates</text>
+  <rect x="20" y="54" width="240" height="176" rx="13" fill="#171b26" stroke="#ffffff" stroke-opacity="0.12"/>
+  <g transform="translate(36 70)"><rect x="0" y="0" width="32" height="32" rx="8" fill="#0284c7" fill-opacity="0.16"/><g transform="translate(7 7) scale(0.75)" fill="none" stroke="#5bafdb" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" color="#5bafdb"><path d="M12 3.6l8.4 4.2-8.4 4.2L3.6 7.8z"/><path d="M3.6 12.4L12 16.6l8.4-4.2M3.6 16.6L12 20.8l8.4-4.2"/></g></g>
+  <text x="78" y="84" class="sans" font-size="15" font-weight="650" fill="#f4f4f5">Profiles</text>
+  <text x="78" y="102" class="sans" font-size="11.5" font-weight="500" fill="#2896cf">reusable rules</text>
+  <rect x="36" y="124" width="208" height="38" rx="8" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="140" y="148" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#f4f4f5">Instruction templates</text>
+  <rect x="36" y="172" width="208" height="38" rx="8" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="140" y="196" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#f4f4f5">Cross-harness config</text>
+  <rect x="496" y="54" width="240" height="176" rx="13" fill="#171b26" stroke="#ffffff" stroke-opacity="0.12"/>
+  <g transform="translate(512 70)"><rect x="0" y="0" width="32" height="32" rx="8" fill="#0284c7" fill-opacity="0.16"/><g transform="translate(7 7) scale(0.75)" fill="none" stroke="#5bafdb" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" color="#5bafdb"><path d="M12 3.2l7 2.8v5.4c0 4.3-2.8 7.9-7 9.4-4.2-1.5-7-5.1-7-9.4V6z"/><path d="M9.2 12.1l2 2 3.6-4"/></g></g>
+  <text x="554" y="84" class="sans" font-size="15" font-weight="650" fill="#f4f4f5">StyleForge Core</text>
+  <text x="554" y="102" class="sans" font-size="11.5" font-weight="500" fill="#2896cf">Python + Tauri</text>
+  <rect x="512" y="124" width="208" height="38" rx="8" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="616" y="148" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#f4f4f5">Apply &amp; audit drift</text>
+  <rect x="512" y="172" width="208" height="38" rx="8" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="616" y="196" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#f4f4f5">MCP server interface</text>
+  <rect x="972" y="54" width="240" height="176" rx="13" fill="#171b26" stroke="#ffffff" stroke-opacity="0.12"/>
+  <g transform="translate(988 70)"><rect x="0" y="0" width="32" height="32" rx="8" fill="#0284c7" fill-opacity="0.16"/><g transform="translate(7 7) scale(0.75)" fill="none" stroke="#5bafdb" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" color="#5bafdb"><rect x="3.5" y="4.5" width="17" height="15" rx="2.2"/><path d="M7.6 10l2.6 2.4-2.6 2.4M13.2 15h3.4"/></g></g>
+  <text x="1030" y="84" class="sans" font-size="15" font-weight="650" fill="#f4f4f5">Agent Harnesses</text>
+  <text x="1030" y="102" class="sans" font-size="11.5" font-weight="500" fill="#2896cf">local + Git gates</text>
+  <rect x="988" y="124" width="208" height="38" rx="8" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="1092" y="148" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#f4f4f5">Sync agent config files</text>
+  <rect x="988" y="172" width="208" height="38" rx="8" fill="#ffffff" fill-opacity="0.06"/>
+  <text x="1092" y="196" text-anchor="middle" class="sans" font-size="12.5" font-weight="500" fill="#f4f4f5">Gate commits on drift</text>
+  <line x1="260" y1="142" x2="288" y2="142" stroke="url(#rmL0)" stroke-width="2" class="flow-fwd" style="animation-duration:1.4s"/>
+  <circle class="pkt" cx="260" cy="142" r="2.6" fill="#60a5fa" opacity="0" style="animation:rmPk1 2.2s ease-in-out 0s infinite"/>
+  <line x1="468" y1="142" x2="496" y2="142" stroke="url(#rmL0)" stroke-width="2" class="flow-fwd" style="animation-duration:1.4s"/>
+  <circle class="pkt" cx="468" cy="142" r="2.6" fill="#818cf8" opacity="0" style="animation:rmPk2 2.2s ease-in-out 1.1s infinite"/>
+  <polygon points="504,142 496,137.4 496,146.6" fill="#818cf8"/>
+  <rect x="288" y="116" width="180" height="52" rx="10" fill="#151b29" stroke="#60a5fa" stroke-opacity="0.42"/>
+  <text x="378" y="137" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#f4f4f5">load → validate</text>
+  <text x="378" y="156" text-anchor="middle" class="mono" font-size="11.5" fill="#8e98f9">profile specs</text>
+  <line x1="736" y1="142" x2="764" y2="142" stroke="url(#rmL1)" stroke-width="2.4" class="flow-bi" style="animation-duration:1s"/>
+  <circle class="pkt" cx="736" cy="142" r="2.6" fill="#22c55e" opacity="0" style="animation:rmPk3 2.2s ease-in-out 0s infinite"/>
+  <line x1="944" y1="142" x2="972" y2="142" stroke="url(#rmL1)" stroke-width="2.4" class="flow-bi" style="animation-duration:1s"/>
+  <circle class="pkt" cx="944" cy="142" r="2.6" fill="#3b82f6" opacity="0" style="animation:rmPk4 2.2s ease-in-out 1.1s infinite"/>
+  <polygon points="728,142 736,137.4 736,146.6" fill="#22c55e"/>
+  <polygon points="980,142 972,137.4 972,146.6" fill="#3b82f6"/>
+  <rect x="764" y="116" width="180" height="52" rx="10" fill="#151b29" stroke="#22c55e" stroke-opacity="0.42"/>
+  <text x="854" y="137" text-anchor="middle" class="sans" font-size="13" font-weight="650" fill="#f4f4f5">sync → gate</text>
+  <text x="854" y="156" text-anchor="middle" class="mono" font-size="11.5" fill="#4f8ef7">pre-commit</text>
+</svg>
